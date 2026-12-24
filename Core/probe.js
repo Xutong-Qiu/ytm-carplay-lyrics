@@ -1,0 +1,221 @@
+// Runs inside music.youtube.com. Observes the player, and passes every call on unchanged.
+// One exception: on iPhone the web player empties itself when the page goes to the background, even for
+// Premium members, whose plan includes background play. For them only, the page is not told it is hidden.
+(function () {
+  if (window.__lyricProbe) return;
+  window.__lyricProbe = true;
+  const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.probe;
+  if (!handler) return;
+  let last = 0;
+  let pagePausedAt = 0;
+  let playError = '';
+  // Trace of who touches the player around the moment the page goes to the background.
+  let traces = [], live = 0, adsSeen = 0;
+  function state() {
+    const v = document.querySelector('video');
+    return v ? 't=' + v.currentTime.toFixed(1) + ' paused=' + v.paused + ' ready=' + v.readyState + ' net=' + v.networkState : 'no video';
+  }
+  function caller() {
+    return (new Error().stack || '').split('\n').slice(2, 6).map(function (l) {
+      return l.replace(/https?:\/\/[^\s?]*\/([^\/\s?:]*)[^\s:]*/, '$1');
+    }).join(' < ').slice(0, 220);
+  }
+  function trace(text) {
+    const row = new Date().toISOString().slice(17, 23) + ' ' + text + ' | ' + state();
+    if (live > 0) { live--; handler.postMessage({ source: 'trace', text: row }); return; }
+    traces.push(row);
+    if (traces.length > 15) traces.shift();
+  }
+  const realState = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState').get;
+  const realHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get;
+  function isHidden() { return realState.call(document) === 'hidden'; }
+  // 141 and 774 are the high-quality audio formats YouTube only offers to Premium accounts.
+  let premium = false;
+  function checkPremium() {
+    try {
+      const f = document.querySelector('#movie_player').getPlayerResponse().streamingData.adaptiveFormats;
+      if (f && f.length) premium = f.some(function (x) { return x.itag === 141 || x.itag === 774; });
+    } catch (e) {}
+    return premium;
+  }
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return premium ? 'visible' : realState.call(document); } });
+  Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return premium ? false : realHidden.call(document); } });
+  // iOS pauses videos with a picture at the moment the page is hidden. Play on, but only right then:
+  // a later pause comes from the user.
+  let hiddenAt = 0, systemPausedAt = 0;
+  function playOn() {
+    if (!premium || !isHidden() || Math.abs(hiddenAt - systemPausedAt) > 2000) return;
+    const v = document.querySelector('video');
+    [50, 400, 1200, 2500].forEach(function (delay) {
+      setTimeout(function () { if (isHidden() && v.paused && v.readyState > 0 && pagePausedAt < systemPausedAt) { trace('play on'); v.play(); } }, delay);
+    });
+  }
+  document.addEventListener('pause', function (e) {
+    if (!(e.target instanceof HTMLMediaElement) || Date.now() - pagePausedAt < 500) return;
+    systemPausedAt = Date.now();
+    playOn();
+  }, true);
+  // Between two songs the sound stops. In the background iOS then takes the sound output back and does not
+  // return it without a tap, so the next song stays silent. A silent track covers the gap.
+  let silence = null, silenceTimer = 0;
+  function silentTrack() {
+    const rate = 8000, n = rate * 5, b = new DataView(new ArrayBuffer(44 + n));
+    function text(at, t) { for (let i = 0; i < t.length; i++) b.setUint8(at + i, t.charCodeAt(i)); }
+    text(0, 'RIFF'); b.setUint32(4, 36 + n, true); text(8, 'WAVEfmt '); b.setUint32(16, 16, true);
+    b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, rate, true); b.setUint32(28, rate, true);
+    b.setUint16(32, 1, true); b.setUint16(34, 8, true); text(36, 'data'); b.setUint32(40, n, true);
+    for (let i = 0; i < n; i++) b.setUint8(44 + i, 128);
+    return URL.createObjectURL(new Blob([b.buffer], { type: 'audio/wav' }));
+  }
+  function startSilence() {
+    if (!premium || !isHidden()) return;
+    clearTimeout(silenceTimer);
+    silenceTimer = setTimeout(stopSilence, 20000);
+    if (!silence) { silence = new Audio(silentTrack()); silence.loop = true; }
+    if (!silence.paused) return;
+    play.call(silence).then(function () { trace('silence on'); }, function (e) { trace('silence refused ' + e.name); });
+  }
+  function stopSilence() {
+    clearTimeout(silenceTimer);
+    if (silence && !silence.paused) { pause.call(silence); trace('silence off'); }
+  }
+  // If the next song still does not start, ask the app: a script the app runs counts as a tap.
+  // The page empties the player at the end of a song, so no "ended" event arrives; the last 3 seconds stand for it.
+  let waitingForNext = false, waitingSince = 0, lastNudge = 0;
+  function left(v) { return v.duration - v.currentTime; }
+  document.addEventListener('timeupdate', function (e) {
+    const v = e.target;
+    if (!(v instanceof HTMLVideoElement) || v.paused) return;
+    if (left(v) < 3) {
+      if (!waitingForNext) { waitingForNext = true; waitingSince = Date.now(); live = Math.max(live, 60); trace('song ends'); }
+      startSilence();
+    } else if (v.currentTime > 1 && settled(v)) {
+      waitingForNext = false;
+      stopSilence();
+    }
+  }, true);
+  function nudge(why) {
+    if ((isHidden() && !premium) || Date.now() - lastNudge < 3000) return;
+    lastNudge = Date.now();
+    trace('nudge: ' + why);
+    handler.postMessage({ source: 'nudge' });
+  }
+  function checkNext() {
+    const waited = Date.now() - waitingSince, v = document.querySelector('video');
+    if (!waitingForNext || waited < 7000 || !v || (!v.paused && v.readyState > 2)) return;
+    if (waited > 22000) { waitingForNext = false; trace('gave up on the next song'); return; }
+    nudge('no next song');
+  }
+  // A widget button changed the song. The old one can go on for a moment, which says nothing about the new one.
+  let commandAt = 0, commandSrc = '';
+  function settled(v) { return Date.now() - commandAt > 4000 || v.currentSrc !== commandSrc; }
+  window.__lyricProbeCommand = function (name, args) {
+    const v = document.querySelector('video'), controls = window.__lyricProbeControls;
+    if (!v || !controls) return 'page not ready';
+    const starts = name !== 'toggle' || v.paused;
+    live = Math.max(live, 60);
+    commandAt = Date.now();
+    commandSrc = v.currentSrc;
+    if (starts) startSilence();
+    const result = controls[name].apply(null, args);
+    trace('widget ' + name + ' -> ' + result);
+    if (starts && result === 'ok') { waitingForNext = true; waitingSince = Date.now() - 3000; }
+    if (starts && result !== 'ok') stopSilence();
+    return result;
+  };
+  window.__lyricProbeResume = function () {
+    const v = document.querySelector('video'), player = document.querySelector('#movie_player');
+    if (!v || !waitingForNext) return 'nothing to do';
+    if (v.ended) {
+      const result = window.__lyricProbeControls ? window.__lyricProbeControls.next() : 'no controls';
+      if (result === 'no next song') waitingForNext = false;
+      return 'next: ' + result;
+    }
+    // After a refused start the player believes it is playing, and playVideo() does nothing.
+    if (v.src || v.srcObject || !player) v.play(); else player.playVideo();
+    return 'play';
+  };
+  // The window sees the event before any listener of the page.
+  window.addEventListener('visibilitychange', function (e) {
+    if (checkPremium()) e.stopImmediatePropagation();
+    if (isHidden()) {
+      live = 150;
+      traces.splice(0).forEach(function (t) { handler.postMessage({ source: 'trace', text: t }); });
+      trace('HIDDEN premium=' + premium + ' ads=' + adsSeen);
+      hiddenAt = Date.now();
+      playOn();
+    } else {
+      trace('VISIBLE');
+      live = 0;
+    }
+    snap('visibility');
+  }, true);
+  ['pause', 'play', 'playing', 'emptied', 'loadstart', 'abort', 'error', 'ended', 'waiting', 'stalled', 'seeking'].forEach(function (n) {
+    document.addEventListener(n, function (e) {
+      if (e.target instanceof HTMLMediaElement) trace('event ' + n + (e.target.error ? ' code=' + e.target.error.code : ''));
+    }, true);
+  });
+  ['src', 'srcObject'].forEach(function (name) {
+    const d = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, name);
+    if (!d || !d.set) return;
+    Object.defineProperty(HTMLMediaElement.prototype, name, {
+      configurable: true, enumerable: d.enumerable, get: d.get,
+      set: function (x) { trace('page sets ' + name + (x ? '' : ' empty') + ' by ' + caller()); return d.set.call(this, x); }
+    });
+  });
+  const realLoad = HTMLMediaElement.prototype.load;
+  HTMLMediaElement.prototype.load = function () { trace('page calls load by ' + caller()); return realLoad.apply(this, arguments); };
+  // Tells a pause made by the page from one made by iOS, and records why a play() was refused.
+  const proto = HTMLMediaElement.prototype, pause = proto.pause, play = proto.play;
+  proto.pause = function () {
+    pagePausedAt = Date.now();
+    // Someone paused before the song was over. A pause at 0:00 is the page giving up on the next song.
+    if (this instanceof HTMLVideoElement && this.currentTime > 1 && left(this) > 0.3 && settled(this)) waitingForNext = false;
+    trace('page calls pause by ' + caller());
+    return pause.apply(this, arguments);
+  };
+  proto.play = function () {
+    trace('page calls play by ' + caller());
+    const result = play.apply(this, arguments);
+    if (result && result.then) {
+      result.then(function () { playError = ''; }, function (e) { playError = e.name; if (e.name === 'NotAllowedError' && isHidden() && waitingForNext) nudge('play refused'); trace('play refused ' + e.name + ': ' + String(e.message).slice(0, 120)); snap('playrefused'); });
+    }
+    return result;
+  };
+  function snap(source) {
+    const now = Date.now();
+    if (source === 'timeupdate' && now - last < 400) return;
+    last = now;
+    const v = document.querySelector('video');
+    const m = navigator.mediaSession && navigator.mediaSession.metadata;
+    let loggedIn = null;
+    try { loggedIn = window.ytcfg ? !!window.ytcfg.get('LOGGED_IN') : null; } catch (e) {}
+    const player = document.querySelector('.html5-video-player');
+    if (player && player.classList.contains('ad-showing')) adsSeen++;
+    const song = window.__lyricProbeControls ? window.__lyricProbeControls.current() : {};
+    handler.postMessage({
+      source: source,
+      videoId: song.videoId || '',
+      listId: song.listId || '',
+      listTitle: song.listTitle || '',
+      title: m ? m.title : '',
+      pageTitle: ((document.querySelector('ytmusic-player-bar .title') || {}).textContent || '').trim(),
+      artist: m ? m.artist : '',
+      album: m ? m.album : '',
+      position: v && isFinite(v.currentTime) ? v.currentTime : -1,
+      duration: v && isFinite(v.duration) ? v.duration : -1,
+      paused: v ? v.paused : true,
+      rate: v ? v.playbackRate : 1,
+      ad: !!(player && player.classList.contains('ad-showing')),
+      pausedByPage: now - pagePausedAt < 500,
+      playError: playError,
+      hidden: isHidden(),
+      loggedIn: loggedIn
+    });
+  }
+  // Media events do not bubble, so listen in the capture phase.
+  ['timeupdate', 'play', 'playing', 'pause', 'seeked', 'ended', 'loadedmetadata'].forEach(function (n) {
+    document.addEventListener(n, function () { snap(n); }, true);
+  });
+  setInterval(function () { snap('timer'); checkNext(); }, 1000);
+})();

@@ -1,0 +1,72 @@
+name: LyricsProbe
+options:
+  deploymentTarget:
+    iOS: "26.0"
+  createIntermediateGroups: true
+configFiles:
+  Debug: Config.xcconfig
+  Release: Config.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  LyricsProbe:
+    type: application
+    platform: iOS
+    sources: [App, Core, Shared]
+    dependencies:
+      - target: LyricsWidget
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID)
+    entitlements:
+      path: Generated/App.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(APP_ID)]
+    info:
+      path: Generated/App-Info.plist
+      properties:
+        CFBundleDisplayName: 歌词测试
+        AppGroup: group.$(APP_ID)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio, location]
+        NSLocationWhenInUseUsageDescription: 只用来让锁屏和 CarPlay 上的歌词按时更新，不会保存或发送你的位置。
+        NSSupportsLiveActivities: true
+        NSSupportsLiveActivitiesFrequentUpdates: true
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+  LyricsWidget:
+    type: app-extension
+    platform: iOS
+    sources: [Widget, Shared]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(APP_ID).widget
+        SKIP_INSTALL: YES
+    entitlements:
+      path: Generated/Widget.entitlements
+      properties:
+        com.apple.security.application-groups: [group.$(APP_ID)]
+    info:
+      path: Generated/Widget-Info.plist
+      properties:
+        CFBundleDisplayName: 歌词测试
+        AppGroup: group.$(APP_ID)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+schemes:
+  LyricsProbe:
+    build:
+      targets:
+        LyricsProbe: all
+    run:
+      # iOS never suspends an app that has a debugger attached, which would fake a background pass.
+      debugEnabled: false

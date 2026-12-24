@@ -1,0 +1,117 @@
+// Logic checks that need neither Xcode nor a phone.
+import Foundation
+
+var failures = 0
+func check(_ ok: Bool, _ name: String) { print(ok ? "ok   " : "FAIL ", name); if !ok { failures += 1 } }
+func snap(_ title: String, _ pos: Double, paused: Bool = false, ad: Bool = false, dur: Double = 200, login: Bool = false) -> PlayerSnapshot {
+    PlayerSnapshot(message: ["source": "t", "title": title, "artist": "A", "position": pos, "duration": dur, "paused": paused, "ad": ad, "loggedIn": login] as [String: Any])!
+}
+@MainActor final class Recorder: LyricDisplay { var frames: [LyricFrame] = []; func show(_ f: LyricFrame) { frames.append(f) } }
+
+let l = SyncedLyrics(lrc: "[ti:x]\n[00:10.00][00:30.5]again\n[00:20.00]two\n[00:25.00]")
+check(l.lines.map(\.time) == [10, 20, 25, 30.5], "timestamps sorted, repeated lines expanded")
+check(l.index(at: 9.9) == nil && l.index(at: 10) == 0 && l.index(at: 99) == 3, "line index at the edges")
+check(l.nextIndex(after: 1) == 3, "next line skips blanks")
+check(SyncedLyrics(lrc: "[offset:500]\n[00:10.00]a").lines[0].time == 9.5, "offset tag")
+let recs = [100.0, 203, 240].map { LRCLibClient.Record(trackName: "", artistName: "", duration: $0, syncedLyrics: "[00:01.00]x") }
+check(LRCLibClient.best(recs, duration: 200)?.duration == 203 && LRCLibClient.best(recs, duration: 150) == nil, "picks the closest version, refuses far ones")
+check(LRCLibClient.cleanTitle("晴天 (Official Video)") == "晴天" && LRCLibClient.cleanTitle("晴天 (Live)") == "晴天 (Live)", "title cleanup keeps Live")
+
+func titles(_ page: String, _ t: String) -> [String] { PlayerSnapshot(message: ["title": t, "pageTitle": page])!.searchTitles }
+check(titles("晴天 - Sunny Day", "Sunny Day") == ["晴天", "Sunny Day"], "original-script title is tried first")
+check(titles("Yellow", "Yellow") == ["Yellow"] && titles("晴天 - Sunny Day", "Yellow") == ["Yellow"], "stale or same page title is ignored")
+
+var list = PickList()
+func song(_ id: String) -> Pick { Pick(videoId: id, listId: "L", title: "t" + id) }
+for i in 0..<15 { list.played(song("\(i)")) }
+list.played(song("9"))
+check(list.recent.count == 12 && list.recent[0].videoId == "9" && list.recent.filter { $0.videoId == "9" }.count == 1, "recent songs: newest first, no doubles, 12 at most")
+list.pin(Pick(listId: "L", title: "drive")); list.pin(Pick(videoId: "5", title: "t5")); list.pin(Pick(listId: "L", title: "drive 2"))
+check(list.shown.prefix(2).map(\.title) == ["t5", "drive 2"] && list.shown.filter { $0.videoId == "5" }.count == 1 && list.shown.contains { $0.videoId == "9" }, "pinned come first, once each; a pinned playlist does not hide its songs")
+list.unpin(list.pinned[0]); list.pin(Pick(title: "no id"))
+check(list.pinned.map(\.title) == ["drive 2"], "unpin removes one, a pick without an id is refused")
+
+@MainActor func modelChecks() async {
+    let lrc = SyncedLyrics(lrc: (0..<40).map { String(format: "[%02d:%02d.00]line %d", $0 * 5 / 60, $0 * 5 % 60, $0) }.joined(separator: "\n"))
+    func make(_ found: SyncedLyrics?) -> (ProbeModel, Recorder, (Double) -> Void) {
+        let m = ProbeModel(), r = Recorder(); var now = 0.0
+        m.fetch = { _, _, _ in found }; m.clock = { now }; m.display = r
+        return (m, r, { now += $0 })
+    }
+    func settle() async { try? await Task.sleep(for: .milliseconds(60)) }
+
+    var (m, r, tick) = make(lrc)
+    m.receive(snap("AdTitle", 1, ad: true)); await settle()
+    check(r.frames.isEmpty, "an ad does not start a song")
+    m.receive(snap("S", 1, login: true)); await settle()
+    check(m.login == .pass && m.frame.line == "line 0", "login seen, first line shown")
+    m.enteredBackground()
+    for i in 1...70 { tick(1); m.receive(snap("S", 1 + Double(i))) }
+    m.returnedToForeground()
+    check(m.background == .pass && m.updates == .pass, "70 s of background playback passes")
+
+    (m, r, tick) = make(lrc); m.receive(snap("S", 1)); await settle(); m.enteredBackground()
+    for i in 1...5 { tick(1); m.receive(snap("S", 1 + Double(i))) }
+    m.receive(snap("S", 6, paused: true)); tick(70); m.returnedToForeground()
+    check(m.background == .fail && m.updates == .fail, "paused in the background fails")
+
+    (m, r, tick) = make(lrc); m.receive(snap("S", 1)); await settle(); m.enteredBackground()
+    tick(20); m.returnedToForeground()
+    check(m.background == .waiting, "a short run is not counted")
+
+    (m, r, tick) = make(lrc); var asked: [[String]] = []
+    m.fetch = { t, _, _ in asked.append(t); return lrc }
+    for page in ["", "晴天 - Sunny Day", "晴天 - Sunny Day"] {
+        m.receive(PlayerSnapshot(message: ["title": "Sunny Day", "pageTitle": page, "artist": "A", "position": 1.0, "duration": 200.0, "paused": false] as [String: Any])!); await settle()
+    }
+    check(asked == [["Sunny Day"], ["晴天", "Sunny Day"]] && m.frame.title == "晴天", "looks again once when the original title appears")
+
+    (m, r, tick) = make(nil); m.receive(snap("S", 1)); await settle(); m.enteredBackground()
+    for i in 1...70 { tick(1); m.receive(snap("S", 1 + Double(i))) }
+    m.returnedToForeground()
+    check(m.background == .pass && m.updates == .waiting, "a song without lyrics does not fail the lyric test")
+
+    (m, r, tick) = make(lrc); m.receive(snap("S", 1)); await settle()
+    let due = m.frame.nextAt?.timeIntervalSinceReferenceDate ?? -1
+    check(m.frame.next == "line 1" && m.frame.after == "line 2" && abs(due - 3.85) < 0.01, "the card knows the next two lines and when the next is due")
+    m.receive(snap("S", 1.5, paused: true))
+    check(m.frame.nextAt == nil, "a paused card does not move on by itself")
+
+    var plans: [LyricSchedule] = []
+    (m, r, tick) = make(lrc); m.onSchedule = { plans.append($0) }
+    m.receive(snap("S", 1)); await settle()
+    for i in 1...20 { tick(1); m.receive(snap("S", 1 + Double(i) + (i % 2 == 0 ? 0.2 : 0))) }
+    check(plans.count == 2 && plans[1].lines.count == 40, "steady playback does not rebuild the widget")
+    m.receive(snap("S", 90)); m.receive(snap("S", 90, paused: true))
+    check(plans.count == 4 && plans[3].playing == false, "seek and pause rebuild it")
+    let zero = Date(timeIntervalSinceReferenceDate: 0)
+    let e = plans[1].entries(from: zero.addingTimeInterval(8.85))
+    check(e[0].line == "line 2" && e[1].line == "line 3" && abs(e[1].date.timeIntervalSince(zero) - 13.85) < 0.01 && e.count == 38, "widget lines carry the right times")
+    check(plans[3].entries(from: .now).map(\.line) == ["line 18"], "a paused song stays on its line")
+
+    var perLine: [LyricSchedule] = []
+    (m, r, tick) = make(lrc); m.onLineChange = { perLine.append($0) }
+    m.receive(snap("S", 1)); await settle()
+    for i in 1...20 { tick(1); m.receive(snap("S", 1 + Double(i))) }
+    let first = perLine.map { $0.entries(from: $0.anchorDate, limit: 12) }
+    check(perLine.count == 4 && first.map { $0[0].line } == ["line 1", "line 2", "line 3", "line 4"] && first[0].count == 12,
+          "every line change gives the widget that line first, and a short list")
+    check(plans[1].entries(from: zero.addingTimeInterval(8.65))[0].line == "line 2", "a rebuild 0.2 s early already shows the new line")
+    let beforeSong2 = perLine.count
+    m.receive(snap("T", 0.1)); await settle(); m.receive(snap("T", 5.2))
+    check(perLine.count == beforeSong2 + 1 && perLine.last?.title == "T", "after a song change the widget gets the new song only")
+
+    (m, r, tick) = make(lrc); m.receive(snap("S", 4.6)); await settle()
+    let shownBefore = r.frames.filter { !$0.line.isEmpty }.map(\.line)
+    for _ in 0..<5 {
+        m.receive(snap("S", 4.6)); try? await Task.sleep(for: .milliseconds(300)); m.receive(snap("S", 4.6, paused: true))
+    }
+    let changes = zip(r.frames, r.frames.dropFirst()).filter { $0.line != $1.line && !$0.line.isEmpty }.count
+    check(shownBefore.last == "line 0" && changes <= 1, "lines do not flip back and forth when play keeps failing")
+
+    (m, r, tick) = make(lrc); m.receive(snap("S", 4.3)); await settle()
+    let lineBefore = m.frame.line; try? await Task.sleep(for: .seconds(1))
+    check(lineBefore == "line 0" && m.frame.line == "line 1", "the line changes on time without a new position report")
+}
+await modelChecks()
+print(failures == 0 ? "ALL PASSED" : "\(failures) FAILED"); exit(failures == 0 ? 0 : 1)
