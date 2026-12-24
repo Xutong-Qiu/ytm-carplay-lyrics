@@ -119,6 +119,11 @@ check(list.pinned.map(\.title) == ["drive 2"], "unpin removes one, a pick withou
     for s in [version("", 1, 200), version("audio", 2, 200), version("", 3, 200), version("video", 4, 260), version("video", 5, 260)] { m.receive(s); await settle() }
     check(lengths == [200, 260], "the video version of the same song gets its own lyrics, a late id does not count as one")
 
+    (m, r, tick) = make(SyncedLyrics(lrc: "[00:10.00]first\n[00:20.00]second"))
+    m.receive(snap("S", 1)); await settle()
+    check(m.frame.line.isEmpty && m.frame.next == "first" && m.frame.after == "second" && m.frame.nextAt != nil && r.frames.last == m.frame,
+          "the first line is announced during the intro")
+
     var calls = 0
     (m, r, tick) = make(lrc); m.retryWaits = [0.02, 0.02]
     m.fetch = { _, _, _ in calls += 1; if calls < 3 { throw URLError(.timedOut) }; return lrc }

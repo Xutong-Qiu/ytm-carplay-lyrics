@@ -191,6 +191,11 @@ struct LyricFrame: Equatable {
             if let found {
                 status = "找到 \(found.lines.count) 句歌词"
                 state = .found
+                // Before the first line is sung, say what is coming.
+                let first = found.nextIndex(after: nil)
+                self.frame.next = first.map { found.lines[$0].text } ?? ""
+                self.frame.after = first.flatMap { found.nextIndex(after: $0) }.map { found.lines[$0].text } ?? ""
+                self.retime()
             }
             self.lyricStatus = status
             self.lyricState = state

@@ -30,6 +30,14 @@ struct ContentView: View {
         .tint(Color("AccentColor"))
         .sheet(isPresented: $showsSettings) { SettingsView(model: model, player: player, keeper: keeper, picks: picks) }
         .sheet(isPresented: Binding(get: { !welcomed }, set: { if !$0 { welcomed = true } })) { WelcomeView() }
+        #if DEBUG
+        // Launched with `-showLyrics YES`, opens the lyrics after 12 seconds, so that can be tested over the cable.
+        .task {
+            guard UserDefaults.standard.bool(forKey: "showLyrics") else { return }
+            try? await Task.sleep(for: .seconds(12))
+            show(true)
+        }
+        #endif
     }
 
     private func show(_ on: Bool) {
@@ -70,7 +78,7 @@ struct LyricBar: View {
                             Text(model.lyricMessage).font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
-                    .lineLimit(1)
+                    .lineLimit(1).minimumScaleFactor(0.75)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     Image(systemName: "chevron.up").font(.footnote.bold()).foregroundStyle(.tertiary)
                 }
