@@ -21,12 +21,14 @@ import Foundation
         }
     }
 
+    private var isShowing: Bool { activity?.activityState == .active || activity?.activityState == .stale }
+
     func show(_ frame: LyricFrame) {
         let content = Content(
             state: .init(line: frame.line, next: frame.next, after: frame.after,
                          title: frame.title, artist: frame.artist, playing: frame.playing),
             staleDate: frame.nextAt)
-        if let activity, activity.activityState == .active || activity.activityState == .stale {
+        if let activity, isShowing {
             waiting = content
             send(to: activity)
         } else if frame.playing {
@@ -34,12 +36,22 @@ import Foundation
         }
     }
 
-    /// Takes the card away, for when the music has stopped for good.
-    func end() {
+    /// Starts the card again after a long pause. In the background iOS allows that only while a widget button's intent runs.
+    func bringBack(_ frame: () -> LyricFrame) async {
+        for _ in 0..<8 {
+            guard !isShowing, ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+            let now = frame()
+            if now.playing { show(now) }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+    }
+
+    /// Takes the card away, for when the music has stopped for good. Returns once it is gone.
+    func end() async {
         waiting = nil
         guard let old = activity else { return }
         activity = nil
-        Task { await old.end(nil, dismissalPolicy: .immediate) }
+        await old.end(nil, dismissalPolicy: .immediate)
     }
 
     /// Takes the card away while the app is being closed: iOS gives no more time once this returns.

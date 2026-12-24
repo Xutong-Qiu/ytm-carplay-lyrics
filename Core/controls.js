@@ -39,12 +39,14 @@
   function go(endpoint) {
     document.dispatchEvent(new CustomEvent('yt-navigate', { bubbles: true, composed: true, detail: { endpoint: endpoint } }));
   }
+  // After a refused start the player believes it is playing, and playVideo() does nothing.
+  function start(v, p) { if (v.src || v.srcObject) v.play(); else p.playVideo(); }
   function button(name) { return document.querySelector('ytmusic-player-bar .' + name); }
 
   function toggle() {
     const v = document.querySelector('video'), p = player();
     if (!p || !v || (!v.readyState && selected(queue()) < 0)) return 'no song loaded';
-    if (v.paused) p.playVideo(); else p.pauseVideo();
+    if (v.paused) start(v, p); else p.pauseVideo();
     return 'ok';
   }
 
@@ -62,13 +64,14 @@
     return 'ok';
   }
 
-  // As the page's own button: after the first 5 seconds it restarts the song, before that it goes one song back.
+  // As the page's own button: after the first 5 seconds it goes back to the start of the song, and a paused song stays
+  // paused. Before that it goes one song back.
   function previous() {
     const q = queue(), at = selected(q), p = player();
     if (!p || at < 0) return loading(q) ? 'queue still loading' : 'no song loaded';
     const b = button('previous-button');
-    if (!inAd() && (at === 0 || p.getCurrentTime() > 5)) p.seekTo(0, true);
-    else if (b) b.click();
+    if (!inAd() && (at === 0 || p.getCurrentTime() > 5)) { p.seekTo(0, true); return 'back to the start'; }
+    if (b) b.click();
     else if (at > 0) go(versions(q.items[at - 1])[0].navigationEndpoint);
     return 'ok';
   }
@@ -110,7 +113,7 @@
     if (videoId && was.videoId === videoId) {
       // The page keeps a song that is already loaded as it is, also when it is paused.
       const v = document.querySelector('video');
-      if (v && v.paused) p.playVideo();
+      if (v && v.paused) start(v, p);
       return 'ok';
     }
     return after !== before ? 'ok' : 'page did not react';

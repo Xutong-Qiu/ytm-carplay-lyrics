@@ -19,6 +19,7 @@ struct LyricSchedule: Codable, Equatable {
     /// The song was at `anchorPosition` at `anchorDate`.
     var anchorDate = Date.distantPast
     var anchorPosition = 0.0
+    /// 0 while an ad plays: the music goes on, but the words wait.
     var rate = 1.0
     var playing = false
 
@@ -41,7 +42,7 @@ struct LyricSchedule: Codable, Equatable {
             return Entry(date: date, line: i.map { lines[$0].text } ?? "", next: rest.first { !$0.text.isEmpty }?.text ?? "")
         }
         var out = [entry(current, now)]
-        guard playing else { return out }
+        guard playing, rate > 0 else { return out }
         for i in lines.indices.dropFirst((current ?? -1) + 1).prefix(limit - 1) {
             out.append(entry(i, now.addingTimeInterval((lines[i].time - position) / max(rate, 0.25))))
         }
@@ -63,6 +64,11 @@ enum SharedStore {
     static var picks: PickList {
         get { defaults?.data(forKey: "picks").flatMap { try? JSONDecoder().decode(PickList.self, from: $0) } ?? PickList() }
         set { defaults?.set(try? JSONEncoder().encode(newValue), forKey: "picks") }
+    }
+    /// Whether the app runs with its page, without which the buttons cannot do anything.
+    static var appOpen: Bool {
+        get { defaults?.bool(forKey: "appOpen") ?? false }
+        set { defaults?.set(newValue, forKey: "appOpen") }
     }
     /// How often iOS really let the widget rebuild, and how long after the request. The app reports and resets them.
     static var rebuilds: Int {

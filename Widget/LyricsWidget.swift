@@ -19,11 +19,11 @@ struct LyricsLiveActivity: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) { LyricsCard(state: context.state, overdue: context.isStale) }
             } compactLeading: {
-                Image(systemName: "music.note")
+                Image(systemName: "music.note").foregroundStyle(.amber)
             } compactTrailing: {
                 Text(context.state.line.isEmpty ? "♪" : context.state.line).lineLimit(1).frame(maxWidth: 80)
             } minimal: {
-                Image(systemName: "music.note")
+                Image(systemName: "music.note").foregroundStyle(.amber)
             }
         }
         // The small family is the one CarPlay Dashboard uses.
@@ -46,7 +46,7 @@ struct LyricsCard: View {
                 Text("\(state.title) · \(state.artist)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Text(line.isEmpty ? (state.playing ? "♪" : state.title) : line)
-                .font(.headline).lineLimit(2).minimumScaleFactor(0.7)
+                .font(.headline).foregroundStyle(line.isEmpty ? AnyShapeStyle(.primary) : AnyShapeStyle(.amber)).lineLimit(2).minimumScaleFactor(0.7)
             if !next.isEmpty {
                 Text(next).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
             }

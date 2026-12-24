@@ -44,10 +44,18 @@ import WidgetKit
         }
     }
 
-    /// The app is quitting, so nothing will play on.
+    /// The app is quitting, or has just started: nothing plays, and the buttons do nothing until the page is there.
     nonisolated static func clear() {
         SharedStore.schedule = nil
+        SharedStore.appOpen = false
         WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// The page is there now, so the buttons work.
+    static func opened() {
+        SharedStore.appOpen = true
+        WidgetCenter.shared.reloadTimelines(ofKind: SharedStore.controlsKind)
+        WidgetCenter.shared.reloadTimelines(ofKind: SharedStore.picksKind)
     }
 
     func report() {

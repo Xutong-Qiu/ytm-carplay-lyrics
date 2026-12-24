@@ -14,7 +14,9 @@ import SwiftUI
         let model = ProbeModel(logURL: URL.documentsDirectory.appending(path: "test-log.txt"))
         let player = WebPlayer()
         let display = LiveActivityDisplay()
+        // Leftovers of a run that iOS ended without a word.
         display.removeOld()
+        WidgetFeed.clear()
         display.onEvent = { model.note($0) }
         let widget = WidgetFeed()
         widget.onEvent = { model.note($0) }
@@ -22,19 +24,28 @@ import SwiftUI
         model.onLineChange = { widget.lineChanged($0) }
         let keeper = BackgroundKeeper()
         keeper.onEvent = { model.note($0) }
-        keeper.onIdle = { display.end() }
+        keeper.onIdle = { await display.end() }
         // Sent when the app is swiped away while it is running.
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: nil) { _ in
             WidgetFeed.clear()
             LiveActivityDisplay.endNow()
         }
+        // The car or the headphones are gone, and iOS has paused the music.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { note in
+            guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            MainActor.assumeIsolated { player.outputLost() }
+        }
         model.display = display
         let picks = PickFeed()
+        player.onOpen = { WidgetFeed.opened() }
         player.onSnapshot = { model.receive($0); picks.receive($0) }
         PlayerRemote.run = { command in
+            let starts = player.isOpen && !(command == .toggle && model.frame.playing)
             // An audio intent is the one moment iOS lets a background app take the sound output.
-            Self.activateAudio(model)
+            let silent = UIApplication.shared.applicationState == .background && !model.frame.playing
+            if starts { Self.prepareAudio(model, take: silent) }
             await player.run(command)
+            if starts { await display.bringBack { model.frame } }
         }
         player.onEvent = { model.note($0) }
         _model = StateObject(wrappedValue: model)
@@ -45,12 +56,13 @@ import SwiftUI
         self.widget = widget
     }
 
-    /// iOS refuses this while the app is still launching, so it runs once the app is active and when a song starts.
-    private static func activateAudio(_ model: ProbeModel) {
+    /// WebKit takes the sound output by itself when a song starts. If the app takes it as well while a song plays,
+    /// iOS pauses that song about a second later, also the next one that has just started.
+    private static func prepareAudio(_ model: ProbeModel, take: Bool = false) {
         let audio = AVAudioSession.sharedInstance()
         do {
             try audio.setCategory(.playback)
-            try audio.setActive(true)
+            if take { try audio.setActive(true) }
         } catch {
             model.note("音频设置失败：\(error.localizedDescription) (\((error as NSError).code))")
         }
@@ -62,8 +74,6 @@ import SwiftUI
             .onChange(of: model.frame.playing) { _, playing in
                 UIApplication.shared.isIdleTimerDisabled = playing
                 keeper.playing(playing)
-                // In the background iOS refuses this, and WebKit already holds the audio.
-                if playing, phase == .active { Self.activateAudio(model) }
             }
             .onChange(of: phase) { _, new in
                 if new == .background {
@@ -72,55 +82,12 @@ import SwiftUI
                     model.enteredBackground()
                 }
                 if new == .active {
-                    Self.activateAudio(model)
+                    Self.prepareAudio(model)
+                    keeper.opened()
                     model.returnedToForeground()
                     display.report()
                     widget.report()
                 }
             }
-    }
-}
-
-struct ContentView: View {
-    @ObservedObject var model: ProbeModel
-    @ObservedObject var player: WebPlayer
-    @ObservedObject var keeper: BackgroundKeeper
-    @ObservedObject var picks: PickFeed
-    @State private var choosing = false
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                result("登录", model.login)
-                result("后台播放", model.background)
-                result("后台歌词", model.updates)
-                Spacer()
-                Menu {
-                    Button(player.desktopPage ? "换成手机版页面" : "换成桌面版页面") { player.togglePage() }
-                    Toggle("锁屏歌词流畅模式（用定位）", isOn: $keeper.enabled)
-                    Button("选歌组件里放什么") { choosing = true }
-                    Button("返回上一页") { player.goBack() }
-                    Button("重新加载") { player.reload() }
-                    if let url = model.logURL { ShareLink("发送测试记录", item: url) }
-                } label: { Image(systemName: "ellipsis.circle").font(.title2) }
-            }
-            .padding(.horizontal).padding(.vertical, 8)
-            WebPlayerView(player: player)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(model.frame.line.isEmpty ? "♪" : model.frame.line).font(.headline)
-                Text(model.lyricStatus).font(.caption).foregroundStyle(.secondary)
-                if !model.lastRun.isEmpty { Text(model.lastRun).font(.caption) }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading).padding()
-        }
-        .sheet(isPresented: $choosing) { PickChooser(picks: picks, player: player) }
-    }
-
-    private func result(_ name: String, _ verdict: ProbeModel.Verdict) -> some View {
-        VStack(alignment: .leading) {
-            Text(name).font(.caption2).foregroundStyle(.secondary)
-            Text(verdict.rawValue).font(.caption.bold())
-                .foregroundStyle(verdict == .pass ? .green : verdict == .fail ? .red : .primary)
-        }
     }
 }

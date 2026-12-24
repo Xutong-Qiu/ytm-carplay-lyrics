@@ -11,7 +11,7 @@ settings:
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.1"
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
 targets:
   LyricsProbe:
@@ -30,11 +30,15 @@ targets:
     info:
       path: Generated/App-Info.plist
       properties:
-        CFBundleDisplayName: 歌词测试
+        CFBundleDisplayName: 跟唱
         AppGroup: group.$(APP_ID)
+        Premium: $(PREMIUM)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UILaunchScreen: {}
+        UILaunchScreen:
+          UIColorName: Ink
+        # The YouTube Music page is always dark.
+        UIUserInterfaceStyle: Dark
         UIBackgroundModes: [audio, location]
         NSLocationWhenInUseUsageDescription: 只用来让锁屏和 CarPlay 上的歌词按时更新，不会保存或发送你的位置。
         NSSupportsLiveActivities: true
@@ -56,7 +60,7 @@ targets:
     info:
       path: Generated/Widget-Info.plist
       properties:
-        CFBundleDisplayName: 歌词测试
+        CFBundleDisplayName: 跟唱
         AppGroup: group.$(APP_ID)
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)

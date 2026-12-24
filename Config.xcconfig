@@ -1,4 +1,6 @@
 // Put your own values in Local.xcconfig (not uploaded): DEVELOPMENT_TEAM and APP_ID.
 APP_ID = com.example.lyricsprobe
 DEVELOPMENT_TEAM =
+// PREMIUM = YES there if your account has YouTube Premium.
+PREMIUM = NO
 #include? "Local.xcconfig"

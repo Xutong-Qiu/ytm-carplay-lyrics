@@ -8,6 +8,7 @@ struct PlayerSnapshot: Equatable {
     var pageTitle = ""
     var artist = ""
     var album = ""
+    var artwork: URL?
     var position: Double = -1
     var duration: Double = -1
     var paused = true
@@ -30,6 +31,7 @@ struct PlayerSnapshot: Equatable {
         pageTitle = d["pageTitle"] as? String ?? ""
         artist = d["artist"] as? String ?? ""
         album = d["album"] as? String ?? ""
+        artwork = (d["artwork"] as? String).flatMap(URL.init(string:)).flatMap { $0.scheme == "https" ? $0 : nil }
         position = number("position", -1)
         duration = number("duration", -1)
         paused = flag("paused", true)

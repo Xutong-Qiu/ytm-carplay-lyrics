@@ -16,29 +16,30 @@ enum PlayerCommand: Equatable {
 }
 
 /// The app sets this. The intents below run inside the app, because they are audio playback intents.
+/// Being Live Activity intents too, they may start the card again while the app is in the background.
 @MainActor enum PlayerRemote {
     static var run: ((PlayerCommand) async -> Void)?
 }
 
-struct PreviousSongIntent: AudioPlaybackIntent {
+struct PreviousSongIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "上一首"
     static let isDiscoverable = false
     func perform() async throws -> some IntentResult { await PlayerRemote.run?(.previous); return .result() }
 }
 
-struct PlayPauseIntent: AudioPlaybackIntent {
+struct PlayPauseIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "播放或暂停"
     static let isDiscoverable = false
     func perform() async throws -> some IntentResult { await PlayerRemote.run?(.toggle); return .result() }
 }
 
-struct NextSongIntent: AudioPlaybackIntent {
+struct NextSongIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "下一首"
     static let isDiscoverable = false
     func perform() async throws -> some IntentResult { await PlayerRemote.run?(.next); return .result() }
 }
 
-struct PlayPickIntent: AudioPlaybackIntent {
+struct PlayPickIntent: AudioPlaybackIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "放这首歌"
     static let isDiscoverable = false
     @Parameter(title: "歌曲") var videoId: String

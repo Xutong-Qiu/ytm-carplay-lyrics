@@ -13,8 +13,20 @@ check(l.lines.map(\.time) == [10, 20, 25, 30.5], "timestamps sorted, repeated li
 check(l.index(at: 9.9) == nil && l.index(at: 10) == 0 && l.index(at: 99) == 3, "line index at the edges")
 check(l.nextIndex(after: 1) == 3, "next line skips blanks")
 check(SyncedLyrics(lrc: "[offset:500]\n[00:10.00]a").lines[0].time == 9.5, "offset tag")
-let recs = [100.0, 203, 240].map { LRCLibClient.Record(trackName: "", artistName: "", duration: $0, syncedLyrics: "[00:01.00]x") }
-check(LRCLibClient.best(recs, duration: 200)?.duration == 203 && LRCLibClient.best(recs, duration: 150) == nil, "picks the closest version, refuses far ones")
+func record(_ name: String, _ duration: Double) -> LRCLibClient.Record { .init(trackName: name, artistName: "", duration: duration, syncedLyrics: "[00:01.00]x") }
+func pick(_ records: [LRCLibClient.Record], _ title: String, _ artist: String, _ duration: Double) -> String? {
+    LRCLibClient.best(records, titles: [title], artist: artist, duration: duration)?.trackName
+}
+check(pick([record("a", 100), record("A!", 203), record("a", 240)], "a", "", 200) == "A!" && pick([record("a", 100), record("a", 203)], "a", "", 150) == nil, "picks the closest version, refuses far ones")
+for (name, title, artist) in [
+    ("Coldplay - 07 - Parachutes", "Parachutes", "Coldplay"), ("Parachutes [Parachutes, 2000]", "Parachutes", "Coldplay"), ("Bohemian Rhapsody - Queen", "Bohemian Rhapsody", "Queen"),
+    ("Yellow - Remastered 2011", "Yellow", "Coldplay"), ("告白气球", "告白氣球", "周杰倫"), ("晴天 (Sunny Day)", "Sunny Day", "Jay Chou"), ("Black Sabbath", "Black Sabbath", "Black Sabbath"),
+    ("Anti‐Hero", "Anti-Hero", "Taylor Swift"), ("Beyoncé - Halo", "Halo", "Beyoncé"), ("(Nice Dream)", "(Nice Dream)", "Radiohead"), ("Live Forever", "Live Forever", "Oasis"), ("Taylor Swift - 22", "22", "Taylor Swift")
+] { check(pick([record(name, 200)], title, artist, 200) == name, "finds \(title) as \(name)") }
+for (name, title, artist) in [
+    ("Coldplay - [Parachutes] - 09 - We Never Change", "Parachutes", "Coldplay"), ("Coldplay - Parachutes - 10 - Everythings Not Lost", "Parachutes", "Coldplay"),
+    ("Fix You - Remastered 2011", "Yellow - Remastered 2011", "Coldplay"), ("Hello Goodbye", "Hello", "The Beatles"), ("Coldplay", "Yellow", "Coldplay")
+] { check(pick([record(name, 200)], title, artist, 200) == nil, "does not take \(name) for \(title)") }
 check(LRCLibClient.cleanTitle("晴天 (Official Video)") == "晴天" && LRCLibClient.cleanTitle("晴天 (Live)") == "晴天 (Live)", "title cleanup keeps Live")
 
 func titles(_ page: String, _ t: String) -> [String] { PlayerSnapshot(message: ["title": t, "pageTitle": page])!.searchTitles }
@@ -100,6 +112,33 @@ check(list.pinned.map(\.title) == ["drive 2"], "unpin removes one, a pick withou
     let beforeSong2 = perLine.count
     m.receive(snap("T", 0.1)); await settle(); m.receive(snap("T", 5.2))
     check(perLine.count == beforeSong2 + 1 && perLine.last?.title == "T", "after a song change the widget gets the new song only")
+
+    func version(_ id: String, _ pos: Double, _ dur: Double) -> PlayerSnapshot { var s = snap("S", pos, dur: dur); s.videoId = id; return s }
+    var lengths: [Double] = []
+    (m, r, tick) = make(lrc); m.fetch = { _, _, d in lengths.append(d); return lrc }
+    for s in [version("", 1, 200), version("audio", 2, 200), version("", 3, 200), version("video", 4, 260), version("video", 5, 260)] { m.receive(s); await settle() }
+    check(lengths == [200, 260], "the video version of the same song gets its own lyrics, a late id does not count as one")
+
+    var calls = 0
+    (m, r, tick) = make(lrc); m.retryWaits = [0.02, 0.02]
+    m.fetch = { _, _, _ in calls += 1; if calls < 3 { throw URLError(.timedOut) }; return lrc }
+    m.receive(snap("S", 1)); await settle(); await settle()
+    check(calls == 3 && m.frame.line == "line 0", "a failed lyrics request is tried again")
+    calls = 0; m.fetch = { t, _, _ in calls += 1; if t == ["U"] { throw URLError(.timedOut) }; return nil }
+    m.receive(snap("U", 1)); m.receive(snap("V", 1)); await settle(); await settle()
+    check(calls == 2 && m.lyricStatus.contains("没找到"), "no new try once another song plays")
+
+    var held: [LyricSchedule] = []
+    (m, r, tick) = make(lrc); m.onSchedule = { held.append($0) }
+    m.receive(snap("S", 1)); await settle(); tick(5); m.receive(snap("S", 6))
+    m.receive(snap("Ad", 1, ad: true)); tick(3)
+    check(m.frame.playing && m.frame.nextAt == nil && held.last.map { $0.entries(from: zero.addingTimeInterval(8)).map(\.line) } == ["line 1"], "the words wait while an ad plays")
+    m.receive(snap("Ad", 4, paused: true, ad: true))
+    check(!m.frame.playing && held.last?.playing == false, "a paused ad counts as paused")
+    m.receive(snap("S", 6))
+    check(m.frame.playing && m.frame.nextAt != nil && held.last?.rate == 1 && held.last?.playing == true, "the words go on after the ad")
+    m.receive(PlayerSnapshot(message: ["source": "timer"])!)
+    check(!m.frame.playing && held.last?.playing == false && held.last?.title == "S", "a page without a player stops the widget")
 
     (m, r, tick) = make(lrc); m.receive(snap("S", 4.6)); await settle()
     let shownBefore = r.frames.filter { !$0.line.isEmpty }.map(\.line)

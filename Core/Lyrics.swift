@@ -73,7 +73,7 @@ struct LRCLibClient {
         }
         for items in queries {
             let records = try await search(items)
-            if let best = Self.best(records, duration: duration), let lrc = best.syncedLyrics {
+            if let best = Self.best(records, titles: titles, artist: main, duration: duration), let lrc = best.syncedLyrics {
                 let parsed = SyncedLyrics(lrc: lrc)
                 if !parsed.lines.isEmpty { return parsed }
             }
@@ -91,13 +91,50 @@ struct LRCLibClient {
         return try JSONDecoder().decode([Record].self, from: data)
     }
 
-    /// Closest duration wins; more than 5 s off is most likely another version, so it is refused.
-    static func best(_ records: [Record], duration: Double) -> Record? {
-        let synced = records.filter { !($0.syncedLyrics ?? "").isEmpty }
+    /// Of the records with the right name the closest duration wins; more than 5 s off is most likely another version, so it is refused.
+    static func best(_ records: [Record], titles: [String], artist: String, duration: Double) -> Record? {
+        let wanted = titles.reduce(into: Set<String>()) { $0.formUnion(names($1, artist: artist)) }
+        // The search also finds other songs of the same album, and those can be just as long.
+        let synced = records.filter { !($0.syncedLyrics ?? "").isEmpty && !names($0.trackName ?? "", artist: artist).isDisjoint(with: wanted) }
         guard duration > 0 else { return synced.first }
         func gap(_ r: Record) -> Double { abs((r.duration ?? .infinity) - duration) }
         guard let pick = synced.min(by: { gap($0) < gap($1) }), gap(pick) <= 5 else { return nil }
         return pick
+    }
+
+    /// Every name a title may stand for, in one spelling: "Coldplay - 05 - Yellow (Live)" gives "yellow".
+    static func names(_ title: String, artist: String) -> Set<String> {
+        func plain(_ text: String) -> String {
+            (text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text)
+                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .filter { $0.isLetter || $0.isNumber }
+        }
+        let bracket = #"[\(\[（【][^\)\]）】]*[\)\]）】]"#
+        func outside(_ text: String) -> String { text.replacingOccurrences(of: bracket, with: " ", options: .regularExpression) }
+        func inside(_ text: String) -> [String] {
+            var found: [String] = [], from = text.startIndex
+            while let r = text.range(of: bracket, options: .regularExpression, range: from..<text.endIndex) {
+                found.append(String(text[r].dropFirst().dropLast()))
+                from = r.upperBound
+            }
+            return found
+        }
+        // Says which version it is, not which song.
+        func isNote(_ text: String) -> Bool {
+            text.range(of: #"\b(live|remaster(ed)?|version|remix|mix|edit|demo|acoustic|instrumental|karaoke|cover|from|feat|ft|official|video|audio|lyrics?)\b|现场|現場|伴奏|翻唱|主题曲|主題曲|插曲"#,
+                       options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        var parts = title.replacingOccurrences(of: #"\s+[-–—|/]\s+"#, with: "\u{1F}", options: .regularExpression).components(separatedBy: "\u{1F}")
+        // What stands before a track number is the artist and the album.
+        if let i = parts.dropLast().lastIndex(where: { $0.range(of: #"^\s*\d{1,2}\s*$"#, options: .regularExpression) != nil }) { parts.removeSubrange(...i) }
+        var out: Set<String> = [plain(title), plain(outside(title))]
+        for (i, part) in parts.enumerated() {
+            if i == 0 || !isNote(part) { out.insert(plain(outside(part))) }
+            inside(part).filter { !isNote($0) }.forEach { out.insert(plain($0)) }
+        }
+        out.remove("")
+        if out.count > 1 { out.remove(plain(artist)) }
+        return out
     }
 
     static func primaryArtist(_ artist: String) -> String {

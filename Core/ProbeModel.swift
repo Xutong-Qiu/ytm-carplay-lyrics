@@ -26,6 +26,11 @@ struct LyricFrame: Equatable {
     @Published private(set) var updates = Verdict.waiting
     @Published private(set) var frame = LyricFrame()
     @Published private(set) var lyricStatus = "还没开始播放"
+    enum LyricState { case idle, searching, found, missing, failed }
+    @Published private(set) var lyricState = LyricState.idle
+    @Published private(set) var lyrics: SyncedLyrics?
+    @Published private(set) var lineIndex: Int?
+    @Published private(set) var artwork: URL?
     @Published private(set) var lastRun = ""
 
     static let minimumBackgroundSeconds = 60.0
@@ -42,13 +47,15 @@ struct LyricFrame: Equatable {
     }
     /// Wall time, because `systemUptime` stops while the phone sleeps and would hide a suspended app.
     var clock: () -> Double = { Date().timeIntervalSinceReferenceDate }
+    /// How long to wait before each new try when the lyrics request fails, say in a tunnel.
+    var retryWaits: [Double] = [5, 10, 20, 30, 60, 60, 60]
     let logURL: URL?
 
-    private var lyrics: SyncedLyrics?
     private var trackKey = ""
+    /// The audio and the video version of a song have the same title but different times.
+    private var videoId = ""
     private var titles: [String] = []
     private var lookup = 0
-    private var lineIndex: Int?
     private var lineTask: Task<Void, Never>?
     private var run: BackgroundRun?
     private var lastSnapshot: PlayerSnapshot?
@@ -78,15 +85,22 @@ struct LyricFrame: Equatable {
             log("登录：通过")
         }
         measureBackground(s)
-        // The ad's own title is in the metadata while an ad plays, so skip it.
-        if !s.ad, !s.trackKey.isEmpty, s.duration > 0 {
+        // An ad plays, and the metadata holds the ad's own title. Or the page has no player, after a reload say.
+        guard !s.ad, s.position >= 0 else { return hold(playing: s.ad && !s.paused) }
+        if !s.trackKey.isEmpty, s.duration > 0 {
+            let otherVersion = !videoId.isEmpty && !s.videoId.isEmpty && s.videoId != videoId
             // The page fills in the original-script title a moment later; look again once it is there.
-            if s.trackKey != trackKey || s.searchTitles.count > titles.count { startTrack(s) }
+            if s.trackKey != trackKey || otherVersion || s.searchTitles.count > titles.count {
+                startTrack(s)
+            } else if videoId.isEmpty {
+                videoId = s.videoId
+            }
         }
-        if s.ad { return }
-        if s.position >= 0 { refreshLine(at: s.position + lead) }
+        if s.artwork != artwork { artwork = s.artwork }
+        refreshLine(at: s.position + lead)
+        let held = schedule?.rate == 0
         setPlaying(s.isPlaying)
-        if s.source == "seeked", s.isPlaying { retime() }
+        if held || s.source == "seeked", s.isPlaying { retime() }
         scheduleNextLine(s)
         updateSchedule(s)
     }
@@ -127,10 +141,17 @@ struct LyricFrame: Equatable {
 
     func note(_ text: String) { log(text) }
 
+    /// Where the song is right now, and how long it is.
+    var progress: (position: Double, duration: Double) {
+        guard let s = lastSnapshot, s.duration > 0, s.position >= 0, !s.ad else { return (0, 0) }
+        return (min(s.position + (s.isPlaying ? (clock() - lastSnapshotAt) * s.rate : 0), s.duration), s.duration)
+    }
+
     // MARK: - Lyrics
 
     private func startTrack(_ s: PlayerSnapshot) {
         trackKey = s.trackKey
+        videoId = s.videoId
         titles = s.searchTitles
         lookup += 1
         lyrics = nil
@@ -140,15 +161,39 @@ struct LyricFrame: Equatable {
         frame = LyricFrame(line: "", next: "", title: s.searchTitles[0], artist: s.artist, playing: s.isPlaying)
         display?.show(frame)
         lyricStatus = "正在找歌词…"
+        lyricState = .searching
         let ticket = lookup
         Task { [weak self, fetch] in
             var found: SyncedLyrics?
-            var status = "没找到带时间轴的歌词"
-            do { found = try await fetch(s.searchTitles, s.artist, s.duration) } catch { status = "歌词请求失败：\(error.localizedDescription)" }
+            var status = ""
+            var state = LyricState.missing
+            var tries = 0
+            while true {
+                do {
+                    found = try await fetch(s.searchTitles, s.artist, s.duration)
+                    (status, state) = ("没找到带时间轴的歌词", .missing)
+                    break
+                } catch {
+                    guard let self, self.lookup == ticket else { return }
+                    status = "歌词请求失败：\(error.localizedDescription)"
+                    state = .failed
+                    self.lyricState = state
+                    guard tries < self.retryWaits.count else { break }
+                    self.lyricStatus = status + "，等一会儿再试"
+                    self.log("\(s.searchTitles[0])：\(self.lyricStatus)")
+                    try? await Task.sleep(for: .seconds(self.retryWaits[tries]))
+                    tries += 1
+                    guard self.lookup == ticket else { return }
+                }
+            }
             guard let self, self.lookup == ticket else { return }
             self.lyrics = found
-            if let found { status = "找到 \(found.lines.count) 句歌词" }
+            if let found {
+                status = "找到 \(found.lines.count) 句歌词"
+                state = .found
+            }
             self.lyricStatus = status
+            self.lyricState = state
             self.log("\(s.searchTitles[0]) - \(s.artist)：\(status)")
             if var last = self.lastSnapshot, !last.ad, last.trackKey == self.trackKey {
                 if last.isPlaying { last.position += (self.clock() - self.lastSnapshotAt) * last.rate }
@@ -185,8 +230,27 @@ struct LyricFrame: Equatable {
         retime()
     }
 
+    /// Stops the words where they are, on the card and in the widget.
+    private func hold(playing: Bool) {
+        guard !trackKey.isEmpty else { return }
+        lineTask?.cancel()
+        if frame.playing != playing || frame.nextAt != nil {
+            frame.playing = playing
+            frame.nextAt = nil
+            display?.show(frame)
+        }
+        guard var now = schedule, now.playing != playing || (playing && now.rate != 0) else { return }
+        let date = Date(timeIntervalSinceReferenceDate: clock())
+        now.anchorPosition = now.position(at: date)
+        now.anchorDate = date
+        now.playing = playing
+        now.rate = 0
+        schedule = now
+        onSchedule(now)
+    }
+
     private func updateSchedule(_ s: PlayerSnapshot) {
-        guard s.position >= 0, !titles.isEmpty else { return }
+        guard !titles.isEmpty else { return }
         let new = LyricSchedule(
             title: titles[0], artist: s.artist,
             lines: lyrics?.lines.map { .init(time: $0.time, text: $0.text) } ?? [],

@@ -10,12 +10,17 @@ import WebKit
     private var view: WKWebView?
     var onSnapshot: (PlayerSnapshot) -> Void = { _ in }
     var onEvent: (String) -> Void = { _ in }
+    var onOpen: () -> Void = {}
+    /// Without a window there is no page, for example when a widget button started the app in the background.
+    var isOpen: Bool { view != nil }
 
     /// Call only once a window is on screen. A web view made earlier (say in `App.init`) has gesture
     /// recognizers UIKit never registered, and the app aborts in `_delayTouchesForEvent:` on a tap.
     func attach(to host: UIView) {
+        let isNew = view == nil
         let web = view ?? makeView()
         view = web
+        if isNew { onOpen() }
         guard web.superview !== host else { return }
         web.frame = host.bounds
         web.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -27,16 +32,24 @@ import WebKit
         c.allowsInlineMediaPlayback = true
         c.mediaTypesRequiringUserActionForPlayback = []
         c.applicationNameForUserAgent = "Version/26.0 Mobile/15E148 Safari/604.1"
-        for js in [Self.bundled("controls"), Self.script()].compactMap({ $0 }) {
+        for js in [Self.premium(), Self.bundled("controls"), Self.script()].compactMap({ $0 }) {
             c.userContentController.addUserScript(
                 WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
         let view = WKWebView(frame: .zero, configuration: c)
         c.userContentController.add(self, name: "probe")
+        view.allowsBackForwardNavigationGestures = true
+        view.isOpaque = false
+        view.backgroundColor = .clear
         view.navigationDelegate = self
         view.uiDelegate = self
         view.load(URLRequest(url: Self.startPage()))
         return view
+    }
+
+    /// With `PREMIUM = YES` in Local.xcconfig the page script need not find out first whether the account is a Premium one.
+    private static func premium() -> String? {
+        Bundle.main.object(forInfoDictionaryKey: "Premium") as? String == "YES" ? "window.__lyricProbePremium = true;" : nil
     }
 
     /// Debug builds launched with `-devScript YES` use Documents/probe.js, so the script can be changed over the cable.
@@ -63,6 +76,17 @@ import WebKit
 
     func reload() { view?.reload() }
 
+    /// The car or the headphones are gone. Tells the page not to play on through the phone.
+    func outputLost() {
+        onEvent("声音输出断开了")
+        view?.evaluateJavaScript("window.__lyricProbeOutputLost && window.__lyricProbeOutputLost()")
+    }
+
+    /// The page with the player is gone, and the next one says nothing until it has a player of its own.
+    private func playerGone() {
+        if let empty = PlayerSnapshot(message: ["source": "gone"]) { onSnapshot(empty) }
+    }
+
     /// WebKit treats a script run from here as a tap, so it may start a song in the background.
     private func evaluate(_ script: String) async -> Any? {
         guard let view else { return nil }
@@ -84,7 +108,7 @@ import WebKit
         case .next: result = await send("next")
         case .play(let videoId, let listId): result = await send("play", [videoId, listId])
         }
-        onEvent("组件按钮 \(command.name)：\(result ?? (view == nil ? "App 还没打开" : "没有回应"))")
+        onEvent("按钮 \(command.name)：\(result ?? (view == nil ? "App 还没打开" : "没有回应"))")
         // The widget is rebuilt as soon as this returns; let the page report its new state first.
         try? await Task.sleep(for: .milliseconds(800))
     }
@@ -95,8 +119,6 @@ import WebKit
             return Pick(listId: id, title: title, pinned: true)
         }
     }
-    func goBack() { view?.goBack() }
-
     func togglePage() {
         desktopPage.toggle()
         UserDefaults.standard.set(desktopPage, forKey: "desktopPage")
@@ -131,6 +153,8 @@ extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
         decisionHandler(.allow, preferences)
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { playerGone() }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // Host only: sign-in URLs can hold account details.
         onEvent("打开了 \(webView.url?.host ?? "?")")
@@ -138,6 +162,7 @@ extension WebPlayer: WKNavigationDelegate, WKUIDelegate {
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         onEvent("网页进程被系统结束，重新加载")
+        playerGone()
         webView.reload()
     }
 

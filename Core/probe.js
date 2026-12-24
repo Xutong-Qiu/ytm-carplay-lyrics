@@ -30,26 +30,52 @@
   const realHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden').get;
   function isHidden() { return realState.call(document) === 'hidden'; }
   // 141 and 774 are the high-quality audio formats YouTube only offers to Premium accounts.
-  let premium = false;
+  // Some videos lack them for Premium members too, so this only ever switches on. Another account loads a new page.
+  // PREMIUM = YES in Local.xcconfig says so from the start, before any song has loaded.
+  let premium = window.__lyricProbePremium === true;
   function checkPremium() {
     try {
       const f = document.querySelector('#movie_player').getPlayerResponse().streamingData.adaptiveFormats;
-      if (f && f.length) premium = f.some(function (x) { return x.itag === 141 || x.itag === 774; });
+      if (f.some(function (x) { return x.itag === 141 || x.itag === 774; })) premium = true;
     } catch (e) {}
     return premium;
   }
+  // The first song may start with the screen already locked. The page was told it is hidden then, so tell it otherwise.
+  let telling = false;
+  ['loadedmetadata', 'playing'].forEach(function (n) {
+    document.addEventListener(n, function (e) {
+      if (premium || !(e.target instanceof HTMLVideoElement) || !checkPremium() || !isHidden()) return;
+      telling = true;
+      document.dispatchEvent(new Event('visibilitychange'));
+      telling = false;
+    }, true);
+  });
   Object.defineProperty(document, 'visibilityState', { configurable: true, get: function () { return premium ? 'visible' : realState.call(document); } });
   Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return premium ? false : realHidden.call(document); } });
-  // iOS pauses videos with a picture at the moment the page is hidden. Play on, but only right then:
-  // a later pause comes from the user.
-  let hiddenAt = 0, systemPausedAt = 0;
+  // iOS pauses videos with a picture about 0.13 seconds before it hides the page. Play on, but only right then:
+  // any other pause has another reason, such as the user, or a car that was switched off.
+  let hiddenAt = 0, systemPausedAt = 0, playedOnAt = 0, outputLostAt = 0;
   function playOn() {
-    if (!premium || !isHidden() || Math.abs(hiddenAt - systemPausedAt) > 2000) return;
+    const late = systemPausedAt - hiddenAt;
+    if (!premium || !isHidden() || late < -500 || late > 2000) return;
     const v = document.querySelector('video');
     [50, 400, 1200, 2500].forEach(function (delay) {
-      setTimeout(function () { if (isHidden() && v.paused && v.readyState > 0 && pagePausedAt < systemPausedAt) { trace('play on'); v.play(); } }, delay);
+      setTimeout(function () {
+        if (!isHidden() || !v.paused || !v.readyState || pagePausedAt >= systemPausedAt || Date.now() - outputLostAt < 5000) return;
+        trace('play on');
+        playedOnAt = Date.now();
+        v.play();
+      }, delay);
     });
   }
+  // The app calls this when the car or the headphones are gone. iOS has paused the music; it must not go on from the phone.
+  window.__lyricProbeOutputLost = function () {
+    const v = document.querySelector('video');
+    outputLostAt = Date.now();
+    trace('output lost');
+    stopWaiting();
+    if (v && !v.paused && Date.now() - playedOnAt < 3000) v.pause();
+  };
   document.addEventListener('pause', function (e) {
     if (!(e.target instanceof HTMLMediaElement) || Date.now() - pagePausedAt < 500) return;
     systemPausedAt = Date.now();
@@ -70,7 +96,7 @@
   function startSilence() {
     if (!premium || !isHidden()) return;
     clearTimeout(silenceTimer);
-    silenceTimer = setTimeout(stopSilence, 20000);
+    silenceTimer = setTimeout(stopSilence, 200000);
     if (!silence) { silence = new Audio(silentTrack()); silence.loop = true; }
     if (!silence.paused) return;
     play.call(silence).then(function () { trace('silence on'); }, function (e) { trace('silence refused ' + e.name); });
@@ -82,16 +108,17 @@
   // If the next song still does not start, ask the app: a script the app runs counts as a tap.
   // The page empties the player at the end of a song, so no "ended" event arrives; the last 3 seconds stand for it.
   let waitingForNext = false, waitingSince = 0, lastNudge = 0;
+  function waitForSong(already) { waitingForNext = true; waitingSince = Date.now() - already; live = Math.max(live, 60); }
+  function stopWaiting() { waitingForNext = false; stopSilence(); }
   function left(v) { return v.duration - v.currentTime; }
   document.addEventListener('timeupdate', function (e) {
     const v = e.target;
     if (!(v instanceof HTMLVideoElement) || v.paused) return;
     if (left(v) < 3) {
-      if (!waitingForNext) { waitingForNext = true; waitingSince = Date.now(); live = Math.max(live, 60); trace('song ends'); }
+      if (!waitingForNext) { waitForSong(0); trace('song ends'); }
       startSilence();
     } else if (v.currentTime > 1 && settled(v)) {
-      waitingForNext = false;
-      stopSilence();
+      stopWaiting();
     }
   }, true);
   function nudge(why) {
@@ -103,32 +130,47 @@
   function checkNext() {
     const waited = Date.now() - waitingSince, v = document.querySelector('video');
     if (!waitingForNext || waited < 7000 || !v || (!v.paused && v.readyState > 2)) return;
-    if (waited > 22000) { waitingForNext = false; trace('gave up on the next song'); return; }
-    nudge('no next song');
+    // Without network, in a tunnel say, the page comes up with the song much later. So in the background keep trying, but less often.
+    if (waited > (isHidden() ? 180000 : 22000)) { stopWaiting(); trace('gave up on the next song'); return; }
+    if (waited < 22000 || Date.now() - lastNudge > 15000) nudge('no next song');
   }
   // A widget button changed the song. The old one can go on for a moment, which says nothing about the new one.
   let commandAt = 0, commandSrc = '';
+  function command(v) { commandAt = Date.now(); commandSrc = v.currentSrc; }
   function settled(v) { return Date.now() - commandAt > 4000 || v.currentSrc !== commandSrc; }
   window.__lyricProbeCommand = function (name, args) {
     const v = document.querySelector('video'), controls = window.__lyricProbeControls;
     if (!v || !controls) return 'page not ready';
     const starts = name !== 'toggle' || v.paused;
     live = Math.max(live, 60);
-    commandAt = Date.now();
-    commandSrc = v.currentSrc;
-    if (starts) startSilence();
+    command(v);
+    if (starts) startSilence(); else stopWaiting();
     const result = controls[name].apply(null, args);
     trace('widget ' + name + ' -> ' + result);
-    if (starts && result === 'ok') { waitingForNext = true; waitingSince = Date.now() - 3000; }
-    if (starts && result !== 'ok') stopSilence();
+    if (starts && result === 'ok') waitForSong(3000);
+    else if (!waitingForNext) stopSilence();
     return result;
+  };
+  // The buttons of the steering wheel, the lock screen and CarPlay's own player end up in the page's handlers.
+  const session = window.MediaSession && MediaSession.prototype, setHandler = session && session.setActionHandler;
+  if (setHandler) session.setActionHandler = function (name, handler) {
+    return setHandler.call(this, name, typeof handler !== 'function' ? handler : function () {
+      const v = document.querySelector('video');
+      const skips = (name === 'nexttrack' || name === 'previoustrack') && v && isHidden() && (!v.paused || waitingForNext);
+      trace('remote ' + name);
+      if (name === 'pause' || name === 'stop') stopWaiting();
+      if (skips) { command(v); startSilence(); }
+      const result = handler.apply(this, arguments);
+      if (skips) waitForSong(3000);
+      return result;
+    });
   };
   window.__lyricProbeResume = function () {
     const v = document.querySelector('video'), player = document.querySelector('#movie_player');
     if (!v || !waitingForNext) return 'nothing to do';
     if (v.ended) {
       const result = window.__lyricProbeControls ? window.__lyricProbeControls.next() : 'no controls';
-      if (result === 'no next song') waitingForNext = false;
+      if (result === 'no next song') stopWaiting();
       return 'next: ' + result;
     }
     // After a refused start the player believes it is playing, and playVideo() does nothing.
@@ -137,6 +179,7 @@
   };
   // The window sees the event before any listener of the page.
   window.addEventListener('visibilitychange', function (e) {
+    if (telling) return;
     if (checkPremium()) e.stopImmediatePropagation();
     if (isHidden()) {
       live = 150;
@@ -169,9 +212,13 @@
   const proto = HTMLMediaElement.prototype, pause = proto.pause, play = proto.play;
   proto.pause = function () {
     pagePausedAt = Date.now();
-    // Someone paused before the song was over. A pause at 0:00 is the page giving up on the next song.
-    if (this instanceof HTMLVideoElement && this.currentTime > 1 && left(this) > 0.3 && settled(this)) waitingForNext = false;
     trace('page calls pause by ' + caller());
+    // Someone paused before the song was over. A song change also begins with a pause, but empties the player in the same
+    // moment, and a pause at 0:00 is the page giving up on the next song.
+    const v = this;
+    if (waitingForNext && v instanceof HTMLVideoElement) Promise.resolve().then(function () {
+      if (v.paused && v.currentTime > 0 && left(v) > 0.3) stopWaiting();
+    });
     return pause.apply(this, arguments);
   };
   proto.play = function () {
@@ -202,6 +249,7 @@
       pageTitle: ((document.querySelector('ytmusic-player-bar .title') || {}).textContent || '').trim(),
       artist: m ? m.artist : '',
       album: m ? m.album : '',
+      artwork: m && m.artwork && m.artwork.length ? m.artwork[m.artwork.length - 1].src : '',
       position: v && isFinite(v.currentTime) ? v.currentTime : -1,
       duration: v && isFinite(v.duration) ? v.duration : -1,
       paused: v ? v.paused : true,

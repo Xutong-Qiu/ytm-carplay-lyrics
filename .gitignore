@@ -17,6 +17,7 @@ test-log*.txt
 *.ips
 *.crash
 *.png
+!App/Assets.xcassets/**/*.png
 *.jpg
 *.jpeg
 *.heic
