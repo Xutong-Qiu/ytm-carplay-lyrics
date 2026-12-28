@@ -7,6 +7,8 @@ struct LyricLine: Equatable {
 
 struct SyncedLyrics: Equatable {
     let lines: [LyricLine]
+    /// Named in the log when it is not LRCLIB.
+    var source = ""
 
     /// Parses LRC text. One row may carry several timestamps; `[offset:]` is in milliseconds.
     init(lrc: String) {
@@ -56,6 +58,24 @@ struct SyncedLyrics: Equatable {
     }
 }
 
+/// LRCLIB is asked first. It lacks many Chinese songs, and those are looked up at Kugou Music next.
+enum LyricFinder {
+    static func lyrics(titles: [String], artist: String, duration: Double) async throws -> SyncedLyrics? {
+        var failure: Error?
+        do {
+            if let found = try await LRCLibClient().lyrics(titles: titles, artist: artist, duration: duration) { return found }
+        } catch { failure = error }
+        do {
+            if var found = try await KugouClient().lyrics(titles: titles, artist: artist, duration: duration) {
+                found.source = "酷狗"
+                return found
+            }
+        } catch { failure = failure ?? error }
+        if let failure { throw failure }
+        return nil
+    }
+}
+
 /// Looks lyrics up on lrclib.net. Only the song title, artist and duration are sent.
 struct LRCLibClient {
     struct Record: Decodable {
@@ -70,6 +90,8 @@ struct LRCLibClient {
         let queries = titles.map(Self.cleanTitle).flatMap { title in
             [[URLQueryItem(name: "track_name", value: title), URLQueryItem(name: "artist_name", value: main)],
              [URLQueryItem(name: "q", value: "\(title) \(main)")]]
+                // In a video named "Coldplay - The Scientist" the artist can be just the name of the channel.
+                + (title.contains(" - ") ? [[URLQueryItem(name: "q", value: title)]] : [])
         }
         for items in queries {
             let records = try await search(items)
@@ -104,14 +126,6 @@ struct LRCLibClient {
 
     /// Every name a title may stand for, in one spelling: "Coldplay - 05 - Yellow (Live)" gives "yellow".
     static func names(_ title: String, artist: String) -> Set<String> {
-        func plain(_ text: String) -> String {
-            (text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text)
-                .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-                .replacingOccurrences(of: "&", with: "and")
-                .filter { $0.isLetter || $0.isNumber }
-        }
-        let bracket = #"[\(\[（【][^\)\]）】]*[\)\]）】]"#
-        func outside(_ text: String) -> String { text.replacingOccurrences(of: bracket, with: " ", options: .regularExpression) }
         func withoutGuests(_ text: String) -> String {
             text.replacingOccurrences(of: #"\s+(feat|ft|featuring)\b.*$"#, with: "", options: [.regularExpression, .caseInsensitive])
         }
@@ -156,6 +170,18 @@ struct LRCLibClient {
         return out.union([plain(title), plain(outside(title))].filter { !$0.isEmpty && $0 != singer })
     }
 
+    private static let bracket = #"[\(\[（【][^\)\]）】]*[\)\]）】]"#
+    /// The text without what stands in brackets.
+    static func outside(_ text: String) -> String { text.replacingOccurrences(of: bracket, with: " ", options: .regularExpression) }
+
+    /// One spelling for simplified and traditional, capitals, accents and punctuation.
+    static func plain(_ text: String) -> String {
+        (text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .replacingOccurrences(of: "&", with: "and")
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
     static func primaryArtist(_ artist: String) -> String {
         for mark in [" & ", ", ", "、", " feat", " • "] {
             if let r = artist.range(of: mark, options: .caseInsensitive) { return String(artist[..<r.lowerBound]) }
@@ -169,5 +195,104 @@ struct LRCLibClient {
             of: #"\s*[\(\[（【][^\)\]）】]*(official|video|mv|audio|lyric|feat|ft\.|官方|歌詞|歌词)[^\)\]）】]*[\)\]）】]"#,
             with: "", options: [.regularExpression, .caseInsensitive]
         ).trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// Looks Chinese songs up at Kugou Music, at the addresses its own apps use; there is no public service. Only title and artist are sent.
+struct KugouClient {
+    struct Song: Decodable {
+        let songname: String
+        let singername: String
+        let duration: Double
+        let hash: String
+    }
+    private struct Songs: Decodable {
+        struct Page: Decodable { let info: [Song] }
+        let data: Page
+    }
+    private struct Versions: Decodable {
+        struct Version: Decodable { let id: String, accesskey: String }
+        let candidates: [Version]?
+    }
+    private struct File: Decodable { let content: String }
+
+    func lyrics(titles: [String], artist: String, duration: Double) async throws -> SyncedLyrics? {
+        // From abroad it finds nothing for names without Chinese characters.
+        guard let title = titles.first(where: Self.isChinese) ?? (Self.isChinese(artist) ? titles.first : nil) else { return nil }
+        let keyword = "\(LRCLibClient.cleanTitle(title)) \(LRCLibClient.primaryArtist(artist))"
+        let songs = try await get(Songs.self, "https://mobileservice.kugou.com/api/v3/search/song",
+                                  ["format": "json", "keyword": keyword, "page": "1", "pagesize": "20"])
+        guard let song = Self.best(songs.data.info, title: title, artist: artist, duration: duration) else { return nil }
+        let versions = try await get(Versions.self, "https://krcs.kugou.com/search", ["ver": "1", "man": "yes", "client": "mobi", "hash": song.hash])
+        guard let version = versions.candidates?.first else { return nil }
+        let file = try await get(File.self, "https://lyrics.kugou.com/download",
+                                 ["ver": "1", "client": "pc", "id": version.id, "accesskey": version.accesskey, "fmt": "lrc", "charset": "utf8"])
+        guard let data = Data(base64Encoded: file.content), let lrc = String(data: data, encoding: .utf8) else { return nil }
+        let found = SyncedLyrics(lrc: Self.withoutCredits(lrc, song: song))
+        return found.lines.contains { !$0.text.isEmpty } ? found : nil
+    }
+
+    private func get<T: Decodable>(_ type: T.Type, _ address: String, _ query: [String: String]) async throws -> T {
+        var parts = URLComponents(string: address)!
+        parts.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: parts.url!, timeoutInterval: 15))
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try JSONDecoder().decode(type, from: data)
+    }
+
+    static func isChinese(_ text: String) -> Bool { text.range(of: #"\p{Han}"#, options: .regularExpression) != nil }
+
+    /// The song with the right name, singer and length. The search also returns other songs of the singer, covers and remixes.
+    static func best(_ songs: [Song], title: String, artist: String, duration: Double) -> Song? {
+        guard duration > 0 else { return nil }
+        let wanted = LRCLibClient.names(title, artist: artist), whole = LRCLibClient.plain(title)
+        let said = LRCLibClient.plain(artist + title), artists = people(artist)
+        var pick: (song: Song, gap: Double)?
+        // Without the brackets, or any "(合唱版)" of the singer would do for "怎叹 (合唱版)".
+        for song in songs where !LRCLibClient.names(LRCLibClient.outside(song.songname), artist: song.singername).isDisjoint(with: wanted) {
+            // Its lengths are cut to whole seconds.
+            let gap = abs(song.duration + 0.5 - duration)
+            let singers = people(song.singername)
+            let same = singers.contains { singer in said.contains(singer) || artists.contains { singer.contains($0) } }
+            // "JJ Lin" and "林俊杰" cannot be compared, so there the length has to be right.
+            let translated = !isChinese(artist) && isChinese(song.singername) && gap <= 2
+            guard gap <= 5, same || translated else { continue }
+            // "探故知" and "探故知 (DJ版)" can be just as long.
+            let penalty = LRCLibClient.plain(song.songname) == whole || wanted.contains(LRCLibClient.plain(song.songname)) ? 0.0 : 2
+            if gap + penalty < pick?.gap ?? .infinity { pick = (song, gap + penalty) }
+        }
+        return pick?.song
+    }
+
+    /// The singers in "祥嘞嘞, 边靖婷, & 汐音社". A name of one letter says too little.
+    private static func people(_ names: String) -> [String] {
+        names.components(separatedBy: CharacterSet(charactersIn: ",&、/•，")).map(LRCLibClient.plain).filter { $0.count > 1 }
+    }
+
+    /// Its files start with the title and up to thirty rows like "编曲：某某", which would be shown as lyrics during the intro.
+    static func withoutCredits(_ lrc: String, song: Song) -> String {
+        let singers = people(song.singername)
+        func words(_ row: String) -> String {
+            row.replacingOccurrences(of: #"^(\[[^\]]*\])+"#, with: "", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+        }
+        func isNotice(_ text: String) -> Bool {
+            text.range(of: #"未经.*(许可|授权|同意).*(不得|勿|禁止)|著作权|歌词由.*生成|^仅供参考$|^\W+$|^\W*End\W*$|^【.*】$|^『.*』$"#, options: .regularExpression) != nil
+        }
+        func isCredit(_ text: String) -> Bool {
+            guard let colon = text.firstIndex(where: { $0 == "：" || $0 == ":" }) else { return !text.contains { $0.isLetter } }
+            let label = LRCLibClient.plain(String(text[..<colon]))
+            // "女：" and "刘宇：" say who sings, "他说：" is a line of the song.
+            let sung = label.range(of: #"^([男女合童众齐]声?|旁白|念白|独白|对白)$|[说道问喊]$"#, options: .regularExpression) != nil
+            return !sung && label.contains { $0.isLetter } && !singers.contains { $0.contains(label) }
+        }
+        var rows = lrc.components(separatedBy: .newlines).filter { !$0.isEmpty }
+        let tags = rows.prefix { $0.range(of: #"^\[\d"#, options: .regularExpression) == nil }
+        rows = rows.dropFirst(tags.count).filter { !isNotice(words($0)) }
+        // The title row: "桃花坞 - 刘宇", "浅影阿 - 放马川", or the title alone before the credits.
+        if let first = rows.first.map({ LRCLibClient.plain(words($0)) }), LRCLibClient.names(song.songname, artist: "").contains(where: first.contains),
+           singers.contains(where: first.contains) || (rows.count > 1 && isCredit(words(rows[1]))) { rows.removeFirst() }
+        let sung = rows.drop { isCredit(words($0)) }
+        let end = sung.lastIndex { !isCredit(words($0)) }
+        return (tags + (end.map { sung[...$0] } ?? [])).joined(separator: "\n")
     }
 }

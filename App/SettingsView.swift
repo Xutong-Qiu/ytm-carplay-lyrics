@@ -28,12 +28,12 @@ struct SettingsView: View {
                     if let url = model.logURL {
                         ShareLink(item: url) { Label("发送诊断记录", systemImage: "square.and.arrow.up") }
                     }
-                    Link(destination: URL(string: "https://lrclib.net")!) { Label("歌词来自 LRCLIB", systemImage: "text.quote") }
+                    Link(destination: URL(string: "https://lrclib.net")!) { Label("歌词来自 LRCLIB，缺的中文歌查酷狗音乐", systemImage: "text.quote") }
                     LabeledContent {
                         Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")
                     } label: { Label("版本", systemImage: "info.circle") }
                 } header: { Text("关于") } footer: {
-                    Text("诊断记录里有歌名和打开过的网站域名，没有账号信息。\n跟唱是个人项目，与 YouTube 和 LRCLIB 无关。")
+                    Text("诊断记录里有歌名和打开过的网站域名，没有账号信息。\n跟唱是个人项目，与 YouTube、LRCLIB 和酷狗无关。")
                 }
             }
             .navigationTitle("设置").navigationBarTitleDisplayMode(.inline)

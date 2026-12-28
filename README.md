@@ -4,7 +4,7 @@
 
 - iOS 26 以上，用自己的 Apple ID 装到自己的手机上（免费账号 7 天过期，要重装）
 - 后台放歌需要 YouTube Premium
-- 非官方个人项目，与 Google、YouTube、Apple、LRCLIB 无关；歌词版权归权利人所有
+- 非官方个人项目，与 Google、YouTube、Apple、LRCLIB、酷狗无关；歌词版权归权利人所有
 
 ## 界面
 - 上面是 YouTube Music 页面，下面一条是正在唱的歌词；点歌词打开全屏歌词，横屏时左右分栏
@@ -63,7 +63,7 @@ iPhone 上的 YouTube 网页一进后台就会清空播放器，会员也一样�
 ## 文件
 - `Core/` 读播放进度、找歌词、记录后台播放的结果，以及注入网页的脚本；`App/` iPhone 界面；`Widget/` 组件和实时活动；`Shared/` 两边共用
 - `project.yml` 是工程配置，改完用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 重新生成 `LyricsProbe.xcodeproj` 和 `Generated/`，三样一起提交
-- 歌词来自 lrclib.net，歌名对得上、时长相差 5 秒以内才用，请求失败会自动重试；只发送歌名、歌手和时长
+- 歌词先查 lrclib.net，没有的中文歌再查酷狗音乐（非公开接口，哪天可能失效）。歌名对得上、时长相差 5 秒以内才用，酷狗还要歌手对得上；请求失败会自动重试。只发送歌名和歌手
 
 桌面版页面是给鼠标做的：手指点一行歌，iOS 先当成鼠标悬停，页面冒出按钮，这一下点击就没了。`WebPlayer.swift` 关掉了 WebKit 的这条规则（没有公开接口），`controls.js` 让整行都能点，并固定显示行尾的菜单按钮。
 

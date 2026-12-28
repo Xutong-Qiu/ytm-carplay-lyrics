@@ -43,7 +43,7 @@ struct LyricFrame: Equatable {
     /// Called on every line change, with the schedule set to this very moment.
     var onLineChange: (LyricSchedule) -> Void = { _ in }
     var fetch: ([String], String, Double) async throws -> SyncedLyrics? = {
-        try await LRCLibClient().lyrics(titles: $0, artist: $1, duration: $2)
+        try await LyricFinder.lyrics(titles: $0, artist: $1, duration: $2)
     }
     /// Wall time, because `systemUptime` stops while the phone sleeps and would hide a suspended app.
     var clock: () -> Double = { Date().timeIntervalSinceReferenceDate }
@@ -207,7 +207,7 @@ struct LyricFrame: Equatable {
             guard let self, self.lookup == ticket else { return }
             self.lyrics = found
             if let found {
-                status = "找到 \(found.lines.count) 句歌词"
+                status = "找到 \(found.lines.count) 句歌词" + (found.source.isEmpty ? "" : "（\(found.source)）")
                 state = .found
                 // Before the first line is sung, say what is coming.
                 let first = found.nextIndex(after: nil)

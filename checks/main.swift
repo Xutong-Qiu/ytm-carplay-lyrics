@@ -34,6 +34,20 @@ for (name, title, artist) in [
 ] { check(pick([record(name, 200)], title, artist, 200) == nil, "does not take \(name) for \(title)") }
 check(LRCLibClient.cleanTitle("晴天 (Official Video)") == "晴天" && LRCLibClient.cleanTitle("晴天 (Live)") == "晴天 (Live)", "title cleanup keeps Live")
 
+func kugou(_ songs: [(String, String, Double)], _ title: String, _ artist: String, _ duration: Double) -> String? {
+    KugouClient.best(songs.map { .init(songname: $0.0, singername: $0.1, duration: $0.2, hash: "") }, title: title, artist: artist, duration: duration).map { "\($0.songname)/\($0.singername)" }
+}
+check(kugou([("有灵", "郁可唯", 232)], "有靈", "郁可唯", 233) == "有灵/郁可唯" && kugou([("天仙诉", "祥嘞嘞、边靖婷、汐音社", 192)], "天仙诉 (树上的鸟儿成双对)", "祥嘞嘞, 边靖婷, & 汐音社", 193) != nil, "Kugou: traditional spelling, several singers")
+check(kugou([("怎叹 (降调版)", "郑鱼", 238), ("怎叹 (合唱版)", "郑鱼", 239), ("怎叹", "郑鱼", 246)], "怎叹 (合唱版)", "郑鱼", 239.4) == "怎叹 (合唱版)/郑鱼"
+    && kugou([("探故知 (DJ版)", "浅影阿", 202), ("探故知", "浅影阿、汐音社", 201)], "探故知 (想你的时候我们不说想你了)", "浅影阿", 202) == "探故知/浅影阿、汐音社", "Kugou: the right version")
+check(kugou([("半壶纱 (合唱版)", "郑鱼", 239)], "怎叹 (合唱版)", "郑鱼", 239) == nil && kugou([("半壶纱", "刘珂矣", 221)], "半壶纱", "陈晓竹", 219) == nil, "Kugou: not another song, not another singer")
+check(kugou([("修炼爱情", "林俊杰", 287)], "修炼爱情", "JJ Lin", 287) != nil && kugou([("修炼爱情", "林俊杰", 283)], "修炼爱情", "JJ Lin", 287) == nil, "Kugou: a translated name needs the right length")
+func sung(_ rows: String..., song: String = "同簪", singer: String = "小时姑娘、HITA") -> [String] {
+    SyncedLyrics(lrc: KugouClient.withoutCredits((["[ti:x]", "[offset:0]"] + rows.enumerated().map { "[00:\(10 + $0).00]\($1)" }).joined(separator: "\r\n"), song: .init(songname: song, singername: singer, duration: 0, hash: ""))).lines.map(\.text)
+}
+check(sung("同簪 - 小时姑娘", "词：驿书", "美工:见木生芽", "混音Mixing Engineer: 某", "未经许可,不得翻唱或使用", "HITA：", "暖江曲水", "他说：好", "-", "落幕", "制作人：某", "-End-") == ["HITA：", "暖江曲水", "他说：好", "落幕"], "Kugou: credits are dropped, singers' names stay")
+check(sung("小时姑娘 - 同簪", "女：你好", "同簪") == ["女：你好", "同簪"] && sung("同簪", "暖江曲水") == ["同簪", "暖江曲水"], "Kugou: a first line that is sung stays")
+
 func titles(_ page: String, _ t: String) -> [String] { PlayerSnapshot(message: ["title": t, "pageTitle": page])!.searchTitles }
 check(titles("晴天 - Sunny Day", "Sunny Day") == ["晴天", "Sunny Day"], "original-script title is tried first")
 check(titles("Yellow", "Yellow") == ["Yellow"] && titles("晴天 - Sunny Day", "Yellow") == ["Yellow"], "stale or same page title is ignored")
