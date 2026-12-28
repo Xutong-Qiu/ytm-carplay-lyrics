@@ -36,6 +36,11 @@ import WebKit
             c.userContentController.addUserScript(
                 WKUserScript(source: js, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         }
+        // On iOS a tap first counts as pointing with a mouse, and is dropped when anything to tap appears on the page meanwhile.
+        // WebKit has no public switch for this.
+        if c.preferences.responds(to: NSSelectorFromString("_setContentChangeObserverEnabled:")) {
+            c.preferences.setValue(false, forKey: "contentChangeObserverEnabled")
+        }
         let view = WKWebView(frame: .zero, configuration: c)
         c.userContentController.add(self, name: "probe")
         view.allowsBackForwardNavigationGestures = true

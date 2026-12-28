@@ -140,3 +140,30 @@
 
   window.__lyricProbeControls = { toggle: toggle, next: next, previous: previous, current: current, play: play, playlists: playlists };
 })();
+
+// The page is made for a mouse. In a list of songs only the picture and the title react to a click, and pointing at a row
+// makes buttons appear on top of the title. With a finger that costs the tap, or it lands on one of those buttons.
+(function () {
+  if (window.__lyricProbeTaps) return;
+  window.__lyricProbeTaps = true;
+  const rows = ['ytmusic-responsive-list-item-renderer', 'ytmusic-player-queue-item'];
+  // Rows look the same with and without a finger on them: the menu button always, and no thumbs, tick box or duration.
+  const style = document.createElement('style');
+  style.textContent = rows.map(function (row) {
+    return row + ' { cursor: pointer !important; }' +
+      row + ' .menu.' + row + ' { flex-basis: auto !important; overflow: visible !important;' +
+      ' --ytmusic-menu-renderer-overflow-button-opacity: 1 !important; --ytmusic-menu-renderer-top-level-buttons-display: none !important; }' +
+      row + ' yt-checkbox-renderer, ' + row + ' .fixed-columns.' + row + ', ' + row + ' .duration.' + row + ' { display: none !important; }';
+  }).join('');
+  document.documentElement.appendChild(style);
+  // A tap anywhere else on a song's row plays the song, like a tap on its title or, in the queue, on its picture.
+  document.addEventListener('click', function (e) {
+    const item = e.target.closest && e.target.closest(rows.join());
+    if (!item || item.hasAttribute('is-interactive_')) return;
+    if (e.target.closest('a, button, input, [role="button"], ytmusic-item-thumbnail-overlay-renderer, ytmusic-menu-renderer')) return;
+    // In the queue the button of the song that is playing would pause it.
+    const target = item.matches(rows[0]) ? item.querySelector('.title-column a[href]')
+      : !/playing|loading/.test(item.getAttribute('play-button-state')) && item.querySelector('ytmusic-play-button-renderer');
+    if (target) target.click();
+  });
+})();

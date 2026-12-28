@@ -65,6 +65,8 @@ iPhone 上的 YouTube 网页一进后台就会清空播放器，会员也一样�
 - `project.yml` 是工程配置，改完用 [XcodeGen](https://github.com/yonaskolb/XcodeGen) 重新生成 `LyricsProbe.xcodeproj` 和 `Generated/`，三样一起提交
 - 歌词来自 lrclib.net，歌名对得上、时长相差 5 秒以内才用，请求失败会自动重试；只发送歌名、歌手和时长
 
+桌面版页面是给鼠标做的：手指点一行歌，iOS 先当成鼠标悬停，页面冒出按钮，这一下点击就没了。`WebPlayer.swift` 关掉了 WebKit 的这条规则（没有公开接口），`controls.js` 让整行都能点，并固定显示行尾的菜单按钮。
+
 不用手机也能跑的检查：
 ```
 swiftc -swift-version 5 -o /tmp/checks Core/*.swift Shared/LyricSchedule.swift Shared/PickList.swift checks/main.swift && /tmp/checks
