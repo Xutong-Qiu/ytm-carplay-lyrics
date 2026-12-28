@@ -107,6 +107,7 @@
       ['play', 'pause'].forEach(function (n) { silence.addEventListener(n, function () { snap('silence'); }); });
     }
     if (!silence.paused) return;
+    silence.muted = false;
     play.call(silence).then(function () { trace('silence on'); }, function (e) { trace('silence refused ' + e.name); });
   }
   function stopSilence() {
@@ -128,6 +129,10 @@
     } else if (v.currentTime > 1 && settled(v)) {
       stopWaiting();
     }
+    // After a tap on "next" or "play" iOS takes the silent track for the page's player, also when it is over. CarPlay then
+    // shows the song that plays as paused, and the car's volume control does nothing. iOS passes over a muted track.
+    // Not before the song is heard: until then the silent track helps to keep the sound output.
+    if (silence && silence.paused && v.readyState > 2) silence.muted = true;
   }, true);
   function nudge(why) {
     if ((isHidden() && !premium) || Date.now() - lastNudge < 3000) return;
