@@ -80,6 +80,7 @@ struct LyricFrame: Equatable {
     func receive(_ s: PlayerSnapshot) {
         lastSnapshot = s
         lastSnapshotAt = clock()
+        if s.source == "gone" { return forgetSong() }
         if let loggedIn = s.loggedIn, loggedIn, login != .pass {
             login = .pass
             log("登录：通过")
@@ -141,6 +142,9 @@ struct LyricFrame: Equatable {
 
     func note(_ text: String) { log(text) }
 
+    /// The page has the sound output: a song plays, or the silent track that bridges the gap to the next one.
+    var pageHasSound: Bool { frame.playing || lastSnapshot?.silence == true }
+
     /// Where the song is right now, and how long it is.
     var progress: (position: Double, duration: Double) {
         guard let s = lastSnapshot, s.duration > 0, s.position >= 0, !s.ad else { return (0, 0) }
@@ -148,6 +152,20 @@ struct LyricFrame: Equatable {
     }
 
     // MARK: - Lyrics
+
+    /// The page with the song is gone, after a reload say, and the next one starts without a song.
+    private func forgetSong() {
+        guard !trackKey.isEmpty else { return }
+        (trackKey, videoId, titles) = ("", "", [])
+        lookup += 1
+        (lyrics, lineIndex, schedule, artwork) = (nil, nil, nil, nil)
+        lineTask?.cancel()
+        frame = LyricFrame()
+        lyricStatus = "还没开始播放"
+        lyricState = .idle
+        display?.show(frame)
+        onSchedule(LyricSchedule())
+    }
 
     private func startTrack(_ s: PlayerSnapshot) {
         trackKey = s.trackKey

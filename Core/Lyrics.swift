@@ -107,10 +107,14 @@ struct LRCLibClient {
         func plain(_ text: String) -> String {
             (text.applyingTransform(StringTransform("Hant-Hans"), reverse: false) ?? text)
                 .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+                .replacingOccurrences(of: "&", with: "and")
                 .filter { $0.isLetter || $0.isNumber }
         }
         let bracket = #"[\(\[（【][^\)\]）】]*[\)\]）】]"#
         func outside(_ text: String) -> String { text.replacingOccurrences(of: bracket, with: " ", options: .regularExpression) }
+        func withoutGuests(_ text: String) -> String {
+            text.replacingOccurrences(of: #"\s+(feat|ft|featuring)\b.*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        }
         func inside(_ text: String) -> [String] {
             var found: [String] = [], from = text.startIndex
             while let r = text.range(of: bracket, options: .regularExpression, range: from..<text.endIndex) {
@@ -124,17 +128,32 @@ struct LRCLibClient {
             text.range(of: #"\b(live|remaster(ed)?|version|remix|mix|edit|demo|acoustic|instrumental|karaoke|cover|from|feat|ft|official|video|audio|lyrics?)\b|现场|現場|伴奏|翻唱|主题曲|主題曲|插曲"#,
                        options: [.regularExpression, .caseInsensitive]) != nil
         }
+        // After a dash the whole text has to be such a note, or "Oasis - Live Forever" would lose its name.
+        func isOnlyNote(_ text: String) -> Bool {
+            let whole = [
+                #"live\s+(at|from|in|on|sessions?|lounge|performance|recording)\b.*"#, #"(feat|ft|featuring|official)\b.*"#,
+                #"from\s+(["“‘'「《].*|the\s+(vault|.*\b(film|movie|picture|soundtrack|series|musical|album|show|game))\b.*)"#,
+                #".*\bremaster(ed)?\b.*"#, #".*\b(remix|cover)\s+by\b.*"#,
+                #".*\b(live|version|remix|mix|edit|demo|acoustic|instrumental|karaoke|cover|official|video|audio|lyrics?)([\s,]+\d{1,4})?"#,
+                "翻唱.*", ".*(现场|現場|伴奏|翻唱|主题曲|主題曲|插曲)版?"
+            ].joined(separator: "|")
+            return text.range(of: #"^\s*(\#(whole))\s*$"#, options: [.regularExpression, .caseInsensitive]) != nil
+        }
         var parts = title.replacingOccurrences(of: #"\s+[-–—|/]\s+"#, with: "\u{1F}", options: .regularExpression).components(separatedBy: "\u{1F}")
         // What stands before a track number is the artist and the album.
         if let i = parts.dropLast().lastIndex(where: { $0.range(of: #"^\s*\d{1,2}\s*$"#, options: .regularExpression) != nil }) { parts.removeSubrange(...i) }
-        var out: Set<String> = [plain(title), plain(outside(title))]
+        let singer = plain(artist)
+        // In "Artist - Song" the song comes second, even if its name reads like a note.
+        let second = parts.count > 1 && plain(parts[0]) == singer
+        var out: Set<String> = []
         for (i, part) in parts.enumerated() {
-            if i == 0 || !isNote(part) { out.insert(plain(outside(part))) }
+            if i == 0 || (i == 1 && second) || !isOnlyNote(part) { out.insert(plain(withoutGuests(outside(part)))) }
             inside(part).filter { !isNote($0) }.forEach { out.insert(plain($0)) }
         }
         out.remove("")
-        if out.count > 1 { out.remove(plain(artist)) }
-        return out
+        // A song can be named after its artist: "Iron Maiden - 2015 Remaster".
+        if out.count > 1, !(second && isOnlyNote(parts[1])) { out.remove(singer) }
+        return out.union([plain(title), plain(outside(title))].filter { !$0.isEmpty && $0 != singer })
     }
 
     static func primaryArtist(_ artist: String) -> String {

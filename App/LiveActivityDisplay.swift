@@ -1,5 +1,5 @@
 import ActivityKit
-import Foundation
+import UIKit
 
 /// Shows the current line in a Live Activity (Lock Screen, Dynamic Island and CarPlay Dashboard).
 @MainActor final class LiveActivityDisplay: LyricDisplay {
@@ -24,9 +24,14 @@ import Foundation
     private var isShowing: Bool { activity?.activityState == .active || activity?.activityState == .stale }
 
     func show(_ frame: LyricFrame) {
+        // No song any more. In the background the empty card stays, because iOS would not let a new one start there.
+        if frame.title.isEmpty, UIApplication.shared.applicationState != .background {
+            if isShowing { Task { await end() } }
+            return
+        }
         let content = Content(
             state: .init(line: frame.line, next: frame.next, after: frame.after,
-                         title: frame.title, artist: frame.artist, playing: frame.playing),
+                         title: frame.title.isEmpty ? "跟唱" : frame.title, artist: frame.title.isEmpty ? "还没有在放歌" : frame.artist, playing: frame.playing),
             staleDate: frame.nextAt)
         if let activity, isShowing {
             waiting = content

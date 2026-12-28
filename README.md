@@ -47,7 +47,7 @@
 5. 设置 →「发送诊断记录」。里面有歌名、后台播放的结果和打开过的网站域名，没有账号信息。
 
 ## 锁屏播放
-iPhone 上的 YouTube 网页一进后台就会清空播放器，会员也一样；iOS 还会暂停带画面的视频。`Core/probe.js` 只在账号有 Premium 音质（格式 141 或 774）时处理这两点，不是会员就保持原样。`Local.xcconfig` 里写了 `PREMIUM = YES` 就一打开直接按会员处理；没写的话，至少要放过一首带这种音质的歌才认得出来。车或耳机断开造成的暂停不会续播。YouTube 改网页后可能失效。
+iPhone 上的 YouTube 网页一进后台就会清空播放器，会员也一样；iOS 还会暂停带画面的视频。`Core/probe.js` 只在账号有 Premium 音质（格式 141 或 774）时处理这两点，不是会员就保持原样。`Local.xcconfig` 里写了 `PREMIUM = YES` 就一打开直接按会员处理；没写的话，至少要放过一首带这种音质的歌才认得出来。车或耳机断开造成的暂停不会续播，正在加载的下一首也会停住，等你再点播放。YouTube 改网页后可能失效。
 
 远程试脚本（Debug 版）：把脚本拷到 App 的 `Documents/probe.js`，启动时加 `-devScript YES`，可再加 `-startURL https://music.youtube.com/watch?v=…` 直接放歌，加 `-showLyrics YES` 会在 12 秒后打开全屏歌词。
 

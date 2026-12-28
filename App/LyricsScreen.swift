@@ -71,7 +71,8 @@ struct LyricsScreen: View {
         }
         .padding(.leading, 24).padding(.trailing, 14).padding(.vertical, 12)
         .contentShape(Rectangle())
-        .gesture(DragGesture()
+        // The header moves with the finger, so the distance has to be measured on the screen, not in the header.
+        .gesture(DragGesture(coordinateSpace: .global)
             .onChanged { dragged = max(0, $0.translation.height) }
             .onEnded { drag in
                 if drag.predictedEndTranslation.height > 260 { close() } else { withAnimation(.spring(duration: 0.3)) { dragged = 0 } }
@@ -139,8 +140,9 @@ struct LyricLines: View {
             .onScrollPhaseChange { _, phase in if phase == .interacting || phase == .decelerating { touchedAt = .now } }
             .onAppear { if let current { scroll.scrollTo(current, anchor: Self.place) } }
             .onChange(of: current) { _, new in
-                guard let new, Date.now.timeIntervalSince(touchedAt) > 4 else { return }
-                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) { scroll.scrollTo(new, anchor: Self.place) }
+                guard Date.now.timeIntervalSince(touchedAt) > 4 else { return }
+                // No current line: the song is back in its intro.
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) { scroll.scrollTo(new ?? 0, anchor: Self.place) }
             }
         }
     }

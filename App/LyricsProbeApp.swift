@@ -42,7 +42,8 @@ import SwiftUI
         PlayerRemote.run = { command in
             let starts = player.isOpen && !(command == .toggle && model.frame.playing)
             // An audio intent is the one moment iOS lets a background app take the sound output.
-            let silent = UIApplication.shared.applicationState == .background && !model.frame.playing
+            // Not between two songs: the page still has it then, and iOS would pause the page.
+            let silent = UIApplication.shared.applicationState == .background && !model.pageHasSound
             if starts { Self.prepareAudio(model, take: silent) }
             await player.run(command)
             if starts { await display.bringBack { model.frame } }

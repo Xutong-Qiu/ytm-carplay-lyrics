@@ -17,6 +17,8 @@ struct PlayerSnapshot: Equatable {
     var hidden = false
     var pausedByPage = false
     var playError = ""
+    /// The page plays its silent track, to keep the sound output until the next song.
+    var silence = false
     var loggedIn: Bool?
     var videoId = ""
     var listId = ""
@@ -40,6 +42,7 @@ struct PlayerSnapshot: Equatable {
         hidden = flag("hidden", false)
         pausedByPage = flag("pausedByPage", false)
         playError = d["playError"] as? String ?? ""
+        silence = flag("silence", false)
         videoId = d["videoId"] as? String ?? ""
         listId = d["listId"] as? String ?? ""
         listTitle = d["listTitle"] as? String ?? ""

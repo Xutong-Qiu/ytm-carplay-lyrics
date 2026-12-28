@@ -21,11 +21,16 @@ check(pick([record("a", 100), record("A!", 203), record("a", 240)], "a", "", 200
 for (name, title, artist) in [
     ("Coldplay - 07 - Parachutes", "Parachutes", "Coldplay"), ("Parachutes [Parachutes, 2000]", "Parachutes", "Coldplay"), ("Bohemian Rhapsody - Queen", "Bohemian Rhapsody", "Queen"),
     ("Yellow - Remastered 2011", "Yellow", "Coldplay"), ("告白气球", "告白氣球", "周杰倫"), ("晴天 (Sunny Day)", "Sunny Day", "Jay Chou"), ("Black Sabbath", "Black Sabbath", "Black Sabbath"),
-    ("Anti‐Hero", "Anti-Hero", "Taylor Swift"), ("Beyoncé - Halo", "Halo", "Beyoncé"), ("(Nice Dream)", "(Nice Dream)", "Radiohead"), ("Live Forever", "Live Forever", "Oasis"), ("Taylor Swift - 22", "22", "Taylor Swift")
+    ("Anti‐Hero", "Anti-Hero", "Taylor Swift"), ("Beyoncé - Halo", "Halo", "Beyoncé"), ("(Nice Dream)", "(Nice Dream)", "Radiohead"), ("Live Forever", "Live Forever", "Oasis"), ("Taylor Swift - 22", "22", "Taylor Swift"),
+    ("Black Sabbath", "Black Sabbath (2014 Remaster)", "Black Sabbath"), ("Iron Maiden", "Iron Maiden - 2015 Remaster", "Iron Maiden"), ("Oasis - Live Forever", "Live Forever", "Oasis"),
+    ("Beatles - From Me to You", "From Me to You", "The Beatles"), ("Taylor Swift - Long Live", "Long Live", "Taylor Swift"), ("Me and You", "Me & You", "Cassie"), ("Stay feat. Justin Bieber", "Stay", "The Kid LAROI"),
+    ("Umbrella", "Umbrella ft. JAY-Z - Live at Wembley", "Rihanna")
 ] { check(pick([record(name, 200)], title, artist, 200) == name, "finds \(title) as \(name)") }
 for (name, title, artist) in [
     ("Coldplay - [Parachutes] - 09 - We Never Change", "Parachutes", "Coldplay"), ("Coldplay - Parachutes - 10 - Everythings Not Lost", "Parachutes", "Coldplay"),
-    ("Fix You - Remastered 2011", "Yellow - Remastered 2011", "Coldplay"), ("Hello Goodbye", "Hello", "The Beatles"), ("Coldplay", "Yellow", "Coldplay")
+    ("Fix You - Remastered 2011", "Yellow - Remastered 2011", "Coldplay"), ("Hello Goodbye", "Hello", "The Beatles"), ("Coldplay", "Yellow", "Coldplay"),
+    ("Fix You - Live at Glastonbury", "Yellow - Live at Glastonbury", "Coldplay"), ("Let It Go - From \"Frozen\"", "For the First Time - From \"Frozen\"", "Idina Menzel"),
+    ("Mr. Perfectly Fine (From The Vault)", "Nothing New (From The Vault)", "Taylor Swift"), ("Coldplay - Yellow - Live", "Fix You - Live", "Coldplay")
 ] { check(pick([record(name, 200)], title, artist, 200) == nil, "does not take \(name) for \(title)") }
 check(LRCLibClient.cleanTitle("晴天 (Official Video)") == "晴天" && LRCLibClient.cleanTitle("晴天 (Live)") == "晴天 (Live)", "title cleanup keeps Live")
 
@@ -144,6 +149,15 @@ check(list.pinned.map(\.title) == ["drive 2"], "unpin removes one, a pick withou
     check(m.frame.playing && m.frame.nextAt != nil && held.last?.rate == 1 && held.last?.playing == true, "the words go on after the ad")
     m.receive(PlayerSnapshot(message: ["source": "timer"])!)
     check(!m.frame.playing && held.last?.playing == false && held.last?.title == "S", "a page without a player stops the widget")
+
+    var gap = snap("S", 0, paused: true); gap.silence = true
+    m.receive(gap); let bridged = m.pageHasSound
+    m.receive(snap("S", 0, paused: true))
+    check(bridged && !m.pageHasSound, "the page keeps the sound output between two songs, and not after a pause")
+    m.receive(snap("S", 6)); m.receive(PlayerSnapshot(message: ["source": "gone"])!)
+    check(m.frame == LyricFrame() && r.frames.last == LyricFrame() && m.lyrics == nil && m.lyricState == .idle && held.last?.title == "", "a reload forgets the song")
+    m.receive(snap("S", 1)); await settle()
+    check(m.frame.title == "S" && m.frame.line == "line 0" && held.last?.title == "S", "the same song starts again after a reload")
 
     (m, r, tick) = make(lrc); m.receive(snap("S", 4.6)); await settle()
     let shownBefore = r.frames.filter { !$0.line.isEmpty }.map(\.line)

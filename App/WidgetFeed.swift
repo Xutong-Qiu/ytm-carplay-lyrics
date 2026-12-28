@@ -17,7 +17,7 @@ import WidgetKit
             // Locking the screen pauses and resumes a video within a moment; wait for the dust to settle.
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            SharedStore.schedule = schedule
+            SharedStore.schedule = schedule.title.isEmpty ? nil : schedule
             reload()
             let state = "\(schedule.title)\u{1F}\(schedule.playing)"
             if state != shownState { WidgetCenter.shared.reloadTimelines(ofKind: SharedStore.controlsKind) }

@@ -54,7 +54,7 @@
   Object.defineProperty(document, 'hidden', { configurable: true, get: function () { return premium ? false : realHidden.call(document); } });
   // iOS pauses videos with a picture about 0.13 seconds before it hides the page. Play on, but only right then:
   // any other pause has another reason, such as the user, or a car that was switched off.
-  let hiddenAt = 0, systemPausedAt = 0, playedOnAt = 0, outputLostAt = 0;
+  let hiddenAt = 0, systemPausedAt = 0, playedOnAt = 0, outputLostAt = 0, held = false;
   function playOn() {
     const late = systemPausedAt - hiddenAt;
     if (!premium || !isHidden() || late < -500 || late > 2000) return;
@@ -69,13 +69,16 @@
     });
   }
   // The app calls this when the car or the headphones are gone. iOS has paused the music; it must not go on from the phone.
+  // iOS does not pause a song that is still loading. So that one is held until the user does something.
   window.__lyricProbeOutputLost = function () {
-    const v = document.querySelector('video');
+    const v = document.querySelector('video'), loading = waitingForNext || !!v && v.readyState < 3;
     outputLostAt = Date.now();
-    trace('output lost');
+    if (loading) held = true;
+    trace('output lost' + (loading ? ', song held' : ''));
     stopWaiting();
-    if (v && !v.paused && Date.now() - playedOnAt < 3000) v.pause();
+    if (v && !v.paused && (loading || Date.now() - playedOnAt < 3000)) v.pause();
   };
+  ['pointerup', 'keydown', 'playing'].forEach(function (n) { window.addEventListener(n, function () { held = false; }, true); });
   document.addEventListener('pause', function (e) {
     if (!(e.target instanceof HTMLMediaElement) || Date.now() - pagePausedAt < 500) return;
     systemPausedAt = Date.now();
@@ -97,7 +100,12 @@
     if (!premium || !isHidden()) return;
     clearTimeout(silenceTimer);
     silenceTimer = setTimeout(stopSilence, 200000);
-    if (!silence) { silence = new Audio(silentTrack()); silence.loop = true; }
+    if (!silence) {
+      silence = new Audio(silentTrack());
+      silence.loop = true;
+      // Tell the app at once: it takes the sound output only while the page does not have it.
+      ['play', 'pause'].forEach(function (n) { silence.addEventListener(n, function () { snap('silence'); }); });
+    }
     if (!silence.paused) return;
     play.call(silence).then(function () { trace('silence on'); }, function (e) { trace('silence refused ' + e.name); });
   }
@@ -144,7 +152,7 @@
     const starts = name !== 'toggle' || v.paused;
     live = Math.max(live, 60);
     command(v);
-    if (starts) startSilence(); else stopWaiting();
+    if (starts) { held = false; startSilence(); } else stopWaiting();
     const result = controls[name].apply(null, args);
     trace('widget ' + name + ' -> ' + result);
     if (starts && result === 'ok') waitForSong(3000);
@@ -158,7 +166,7 @@
       const v = document.querySelector('video');
       const skips = (name === 'nexttrack' || name === 'previoustrack') && v && isHidden() && (!v.paused || waitingForNext);
       trace('remote ' + name);
-      if (name === 'pause' || name === 'stop') stopWaiting();
+      if (name === 'pause' || name === 'stop') stopWaiting(); else held = false;
       if (skips) { command(v); startSilence(); }
       const result = handler.apply(this, arguments);
       if (skips) waitForSong(3000);
@@ -222,7 +230,8 @@
     return pause.apply(this, arguments);
   };
   proto.play = function () {
-    trace('page calls play by ' + caller());
+    trace((held ? 'held: ' : '') + 'page calls play by ' + caller());
+    if (held && this instanceof HTMLVideoElement) return Promise.reject(new DOMException('The sound output is gone.', 'NotAllowedError'));
     const result = play.apply(this, arguments);
     if (result && result.then) {
       result.then(function () { playError = ''; }, function (e) { playError = e.name; if (e.name === 'NotAllowedError' && isHidden() && waitingForNext) nudge('play refused'); trace('play refused ' + e.name + ': ' + String(e.message).slice(0, 120)); snap('playrefused'); });
@@ -257,6 +266,7 @@
       ad: !!(player && player.classList.contains('ad-showing')),
       pausedByPage: now - pagePausedAt < 500,
       playError: playError,
+      silence: !!silence && !silence.paused,
       hidden: isHidden(),
       loggedIn: loggedIn
     });
